@@ -7,7 +7,10 @@ import {
 } from "@/lib/leadSanitizer";
 import { sanitizeCnpj } from "@/lib/utils";
 import type { CnaeItem, LeadSource, QsaPartner } from "@/types/domain";
-import { searchCnpjCompanies } from "@/services/cnpjCompanySearch.service";
+import {
+  searchCnpjCompanies,
+  type CompanyFieldSources,
+} from "@/services/cnpjCompanySearch.service";
 
 export interface CaptureLeadCnpjInput {
   cnpj: string;
@@ -112,7 +115,9 @@ export async function saveCapturedLeads(
 
   for (const item of items) {
     const allowsCompanyPhone =
-      item.source === "MANUAL_CNPJ" || item.source === "CNPJ_FILTER";
+      item.source === "MANUAL_CNPJ" ||
+      item.source === "CNPJ_FILTER" ||
+      item.source === "GOOGLE_MAPS";
     const phoneInfo = allowsCompanyPhone
       ? normalizeBrazilianContactPhone(item.phone)
       : sanitizeAndValidateMobile(item.phone);
@@ -297,18 +302,18 @@ export async function saveCapturedLeads(
 
 export interface CnpjFilterParams {
   targetCnaes?: Array<{ codigo: string; descricao: string }>;
-  defaultCity?: string | null;
-  defaultUf?: string | null;
   cnae?: string;
   openingPeriod?: "all" | "7d" | "15d" | "30d" | "custom";
   startDate?: string;
   endDate?: string;
   uf?: string;
   city?: string;
+  region?: string;
   porte?: "ALL" | "MEI" | "ME" | "EPP" | "DEMAIS";
 }
 
 export interface CnpjFilterCandidate {
+  id: string;
   cnpj: string;
   razaoSocial: string;
   nomeFantasia: string;
@@ -324,10 +329,16 @@ export interface CnpjFilterCandidate {
   qsa: QsaPartner[];
   cidade: string;
   uf: string;
+  website: string;
+  category: string;
+  fieldSources: CompanyFieldSources;
+  discoverySource: "Google Places" | "OpenStreetMap";
+  registrySource?: "BrasilAPI" | "MinhaReceita" | "OpenCNPJ";
 }
 
 /**
- * Descobre empresas por CNAE e localidade e enriquece os resultados pelo CNPJ.ws.
+ * Descobre estabelecimentos via Google Places ou OpenStreetMap e enriquece
+ * CNPJs encontrados com fontes cadastrais abertas.
  */
 export async function searchCnpjByFilters(params: CnpjFilterParams): Promise<{
   mode: "live";
@@ -341,6 +352,9 @@ export async function searchCnpjByFilters(params: CnpjFilterParams): Promise<{
 }> {
   const cnaeQuery = params.cnae?.trim() ?? "";
   const cnaeQueryDigits = cnaeQuery.replace(/\D/g, "");
+  if (cnaeQueryDigits.slice(0, 7) === "2823200") {
+    throw new Error("O CNAE concorrente 2823-2/00 está bloqueado nesta busca.");
+  }
   const matchedTarget = params.targetCnaes?.filter((target) =>
     cnaeQuery
       ? cnaeQueryDigits
@@ -354,49 +368,91 @@ export async function searchCnpjByFilters(params: CnpjFilterParams): Promise<{
     cnaeQueryDigits.length >= 4
       ? [cnaeQueryDigits]
       : (matchedTarget ?? []).map((target) => target.codigo);
-  if (cnaes.length === 0) {
+  const searchTerms =
+    cnaeQuery && cnaeQueryDigits.length >= 4
+      ? [
+          ...(matchedTarget ?? []).map((target) => target.descricao),
+          `empresas com CNAE ${cnaeQuery}`,
+        ]
+      : cnaeQuery
+        ? [cnaeQuery, ...(matchedTarget ?? []).map((target) => target.descricao)]
+        : (matchedTarget ?? []).map((target) => target.descricao);
+  if (searchTerms.length === 0 && cnaes.length === 0) {
     throw new Error(
       "Cadastre o CNPJ da empresa para carregar os CNAEs do ICP ou informe um código CNAE válido."
     );
   }
 
-  const openingFrom =
-    params.openingPeriod === "custom"
-      ? params.startDate
-      : params.openingPeriod && params.openingPeriod !== "all"
-        ? (() => {
-            const date = new Date();
-            const days = Number.parseInt(params.openingPeriod.slice(0, -1), 10);
-            date.setDate(date.getDate() - days);
-            return date.toISOString().slice(0, 10);
-          })()
-        : undefined;
   const search = await searchCnpjCompanies({
     cnaes,
-    city: params.city || params.defaultCity,
-    uf: params.uf || params.defaultUf,
+    searchTerms,
+    city: params.city,
+    uf: params.uf,
+    region: params.region,
     limit: 40,
-    openingFrom,
-    openingTo: params.openingPeriod === "custom" ? params.endDate : undefined,
   });
   const results: CnpjFilterCandidate[] = [];
+  let filteredCompetitorsCount = 0;
   for (const company of search.results) {
-    const normalizedPorte = normalizeCompanyPorte(company.porte);
+    const companyCnaes = [
+      company.cnaeCodigo,
+      ...company.cnaesSecundarios.map((activity) => activity.codigo),
+    ].map((value) => value.replace(/\D/g, "").slice(0, 7));
+    if (companyCnaes.includes("2823200")) {
+      filteredCompetitorsCount += 1;
+      continue;
+    }
+
+    const normalizedPorte = company.porte
+      ? normalizeCompanyPorte(company.porte)
+      : "";
     if (
       params.porte &&
       params.porte !== "ALL" &&
+      normalizedPorte &&
       normalizedPorte !== params.porte
     ) {
       continue;
     }
 
+    if (
+      company.dataAbertura &&
+      params.openingPeriod &&
+      params.openingPeriod !== "all"
+    ) {
+      const openingDate = Date.parse(company.dataAbertura);
+      if (Number.isFinite(openingDate)) {
+        const openingDay = new Date(openingDate).toISOString().slice(0, 10);
+        const today = new Date().toISOString().slice(0, 10);
+        if (params.openingPeriod === "custom") {
+          if (
+            (params.startDate && openingDay < params.startDate) ||
+            (params.endDate && openingDay > params.endDate)
+          ) {
+            continue;
+          }
+        } else {
+          const days = Number.parseInt(params.openingPeriod, 10);
+          const cutoff = new Date();
+          cutoff.setDate(cutoff.getDate() - days);
+          if (
+            openingDay < cutoff.toISOString().slice(0, 10) ||
+            openingDay > today
+          ) {
+            continue;
+          }
+        }
+      }
+    }
+
     results.push({
+      id: company.id,
       cnpj: company.cnpj,
       razaoSocial: company.razaoSocial,
       nomeFantasia: company.nomeFantasia,
       cnaePrincipal: company.cnaePrincipal,
       dataAbertura: company.dataAbertura,
-      porte: normalizedPorte,
+      porte: normalizedPorte || "Não informado",
       capitalSocial: company.capitalSocial,
       situacaoCadastral: company.situacaoCadastral,
       enderecoCompleto: company.enderecoCompleto,
@@ -406,13 +462,40 @@ export async function searchCnpjByFilters(params: CnpjFilterParams): Promise<{
       qsa: company.qsa,
       cidade: company.cidade,
       uf: company.uf,
+      website: company.website,
+      category: company.category,
+      fieldSources: company.fieldSources,
+      discoverySource: company.discoverySource,
+      registrySource: company.registrySource,
     });
+  }
+
+  const notices = [...search.notices];
+  if (filteredCompetitorsCount > 0) {
+    notices.push(
+      `${filteredCompetitorsCount} empresa(s) com CNAE oficial 2823-2/00 foram bloqueadas.`
+    );
+  }
+  if (search.results.some((company) => !company.cnaeCodigo)) {
+    notices.push(
+      "Empresas sem CNPJ/CNAE oficial não podem ser verificadas contra a trava anti-concorrente; esses dados aparecem como não confirmados."
+    );
+  }
+  if (
+    (params.openingPeriod && params.openingPeriod !== "all" &&
+      search.results.some((company) => !company.dataAbertura)) ||
+    (params.porte && params.porte !== "ALL" &&
+      search.results.some((company) => !company.porte))
+  ) {
+    notices.push(
+      "Filtros de data e porte são aplicados quando o dado cadastral existe; resultados sem esses campos são mantidos para evitar descarte excessivo."
+    );
   }
 
   return {
     mode: "live",
-    notice: "Consulta automática por CNAE e localização concluída pelo CNPJ.ws.",
-    notices: search.notices,
+    notice: "Busca de estabelecimentos concluída com Google Places/OpenStreetMap.",
+    notices,
     results,
     errors: search.errors,
     totalRequested: search.totalAvailable,
@@ -446,131 +529,84 @@ export interface GoogleMapsCandidate {
   rating: number;
   reviewsCount: number;
   website?: string;
+  city?: string;
+  uf?: string;
+  cnpj?: string;
+  razaoSocial?: string;
+  email?: string;
+  cnaePrincipal?: string;
+  dataAbertura?: string;
+  porte?: string;
+  capitalSocial?: number | null;
+  situacaoCadastral?: string;
+  qsa?: QsaPartner[];
+  discoverySource?: "Google Places" | "OpenStreetMap";
+  registrySource?: "BrasilAPI" | "MinhaReceita" | "OpenCNPJ";
+  fieldSources?: CompanyFieldSources;
 }
 
 export async function searchGoogleMapsLeads(
   params: GoogleMapsSearchParams
-): Promise<{ mode: "live" | "fallback"; notice: string; results: GoogleMapsCandidate[] }> {
-  const apiKey = process.env.GOOGLE_PLACES_API_KEY?.trim();
+): Promise<{ mode: "live"; notice: string; results: GoogleMapsCandidate[] }> {
   const keyword = params.keyword.trim() || "Clínica Odontológica";
-  const cityState = params.cityState.trim() || "São Paulo, SP";
   const minRating = Number.isFinite(params.minRating) ? params.minRating : 4.0;
-
-  // Se houver GOOGLE_PLACES_API_KEY configurada, realiza busca real Text Search (Places API v1)
-  if (apiKey) {
-    try {
-      const response = await fetch(
-        "https://places.googleapis.com/v1/places:searchText",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Goog-Api-Key": apiKey,
-            "X-Goog-FieldMask":
-              "places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.rating,places.userRatingCount,places.primaryTypeDisplayName,places.websiteUri",
-          },
-          body: JSON.stringify({
-            textQuery: `${keyword} em ${cityState}`,
-            languageCode: "pt-BR",
-            maxResultCount: 15,
-          }),
-          cache: "no-store",
-        }
+  const cityState = params.cityState.trim();
+  const parts = cityState.split(",").map((part) => part.trim());
+  const uf =
+    parts.length > 1 && /^[A-Z]{2}$/i.test(parts[parts.length - 1])
+      ? parts[parts.length - 1].toUpperCase()
+      : parts.length === 1 && /^[A-Z]{2}$/i.test(parts[0])
+        ? parts[0].toUpperCase()
+        : "";
+  const city = uf ? parts.slice(0, -1).join(", ") : cityState;
+  const search = await searchCnpjCompanies({
+    cnaes: [],
+    searchTerms: [keyword],
+    city,
+    uf,
+    limit: 40,
+  });
+  const results: GoogleMapsCandidate[] = search.results
+    .filter((candidate) => {
+      const cnaeDigits = candidate.cnaeCodigo.replace(/\D/g, "").slice(0, 7);
+      const isCompetitor =
+        cnaeDigits === "2823200" ||
+        candidate.cnaesSecundarios.some(
+          (activity) => activity.codigo.replace(/\D/g, "").slice(0, 7) === "2823200"
+        );
+      return (
+        !isCompetitor &&
+        (candidate.rating == null || candidate.rating >= minRating)
       );
-
-      if (response.ok) {
-        const data = (await response.json()) as {
-          places?: Array<{
-            id: string;
-            displayName?: { text?: string };
-            formattedAddress?: string;
-            nationalPhoneNumber?: string;
-            rating?: number;
-            userRatingCount?: number;
-            primaryTypeDisplayName?: { text?: string };
-            websiteUri?: string;
-          }>;
-        };
-
-        const mapped: GoogleMapsCandidate[] = (data.places ?? [])
-          .filter((p) => (p.rating ?? 5) >= minRating && p.nationalPhoneNumber)
-          .map((p) => ({
-            id: p.id,
-            name: p.displayName?.text ?? "Empresa Google Maps",
-            phone: p.nationalPhoneNumber ?? "",
-            address: p.formattedAddress ?? cityState,
-            category: p.primaryTypeDisplayName?.text ?? keyword,
-            rating: p.rating ?? 0,
-            reviewsCount: p.userRatingCount ?? 0,
-            website: p.websiteUri,
-          }));
-
-        return {
-          mode: "live",
-          notice: "Resultados obtidos em tempo real via Google Places API.",
-          results: mapped,
-        };
-      }
-    } catch {
-      // Fallback silencioso para modo demonstração caso a chave esteja sem cota/permissão
-    }
-  }
-
-  const basePlaces: GoogleMapsCandidate[] = [
-    {
-      id: "gm-1",
-      name: `${keyword} Excelência Prime`,
-      phone: "(11) 99511-2233",
-      address: `Av. Central, 890 - ${cityState} (${params.radiusKm}km)`,
-      category: keyword,
-      rating: 4.9,
-      reviewsCount: 214,
-      website: "https://excelenciaprime.com.br",
-    },
-    {
-      id: "gm-2",
-      name: `Grupo ${keyword} Integrado`,
-      phone: "(11) 98234-7788",
-      address: `Rua das Palmeiras, 412 - ${cityState}`,
-      category: keyword,
-      rating: 4.7,
-      reviewsCount: 128,
-      website: "https://grupointegrado.com.br",
-    },
-    {
-      id: "gm-3",
-      name: `${keyword} & Associados`,
-      phone: "(11) 97441-5500",
-      address: `Av. Brasil, 1520 - ${cityState}`,
-      category: keyword,
-      rating: 4.5,
-      reviewsCount: 86,
-    },
-    {
-      id: "gm-4",
-      name: `Instituto ${keyword} Paulista`,
-      phone: "(11) 3044-8899", // Telefone fixo proposital para demonstrar o filtro do leadSanitizer
-      address: `Rua Augusta, 2200 - ${cityState}`,
-      category: keyword,
-      rating: 4.6,
-      reviewsCount: 310,
-    },
-    {
-      id: "gm-5",
-      name: `Studio ${keyword} Express`,
-      phone: "(11) 99877-6123",
-      address: `Al. Santos, 640 - ${cityState}`,
-      category: keyword,
-      rating: 4.2,
-      reviewsCount: 54,
-    },
-  ];
-
+    })
+    .map((candidate) => ({
+      id: candidate.id,
+      name: candidate.nomeFantasia,
+      phone: candidate.phone,
+      address: candidate.enderecoCompleto,
+      category: candidate.category,
+      rating: candidate.rating ?? 0,
+      reviewsCount: candidate.reviewsCount ?? 0,
+      website: candidate.website,
+      city: candidate.cidade,
+      uf: candidate.uf,
+      cnpj: candidate.cnpj || undefined,
+      razaoSocial: candidate.razaoSocial,
+      email: candidate.email,
+      cnaePrincipal: candidate.cnaePrincipal,
+      dataAbertura: candidate.dataAbertura,
+      porte: candidate.porte,
+      capitalSocial: candidate.capitalSocial,
+      situacaoCadastral: candidate.situacaoCadastral,
+      qsa: candidate.qsa,
+      fieldSources: candidate.fieldSources,
+      discoverySource: candidate.discoverySource,
+      registrySource: candidate.registrySource,
+    }));
   return {
-    mode: "fallback",
-    notice:
-      "Modo Demonstração: configure GOOGLE_PLACES_API_KEY no .env para extração ao vivo do Google Maps.",
-    results: basePlaces.filter((item) => item.rating >= minRating),
+    mode: "live",
+    notice: search.notices.join(" "),
+    results,
   };
 }
 

@@ -32,9 +32,9 @@ const BRAZIL_UFS = [
   "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC",
   "SP", "SE", "TO",
 ];
+const BRAZIL_REGIONS = ["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"];
 
 export function CnpjFilterTab({
-  initialProfile,
   onImportComplete,
 }: CnpjFilterTabProps) {
   const [cnae, setCnae] = React.useState("");
@@ -43,8 +43,9 @@ export function CnpjFilterTab({
   >("all");
   const [startDate, setStartDate] = React.useState("");
   const [endDate, setEndDate] = React.useState("");
-  const [uf, setUf] = React.useState(initialProfile?.uf ?? "");
-  const [city, setCity] = React.useState(initialProfile?.cidade ?? "");
+  const [uf, setUf] = React.useState("");
+  const [city, setCity] = React.useState("");
+  const [region, setRegion] = React.useState("");
   const [porte, setPorte] = React.useState<"ALL" | "MEI" | "ME" | "EPP" | "DEMAIS">(
     "ALL"
   );
@@ -59,6 +60,7 @@ export function CnpjFilterTab({
   const [hasMore, setHasMore] = React.useState(false);
   const [results, setResults] = React.useState<CnpjFilterCandidate[]>([]);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
+  const importableResults = results.filter((item) => Boolean(item.phone));
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -79,6 +81,7 @@ export function CnpjFilterTab({
           endDate: openingPeriod === "custom" ? endDate : undefined,
           uf,
           city,
+          region: region || undefined,
           porte,
         }),
       });
@@ -94,7 +97,9 @@ export function CnpjFilterTab({
       setNotices(data.notices ?? []);
       setLookupErrors(data.errors ?? []);
       setHasMore(Boolean(data.hasMore));
-      setSelected(new Set(list.map((item) => item.cnpj)));
+      setSelected(
+        new Set(list.filter((item) => item.phone).map((item) => item.id))
+      );
     } catch (err) {
       setNotice(
         err instanceof Error ? err.message : "Erro ao executar filtro CNPJ."
@@ -105,7 +110,7 @@ export function CnpjFilterTab({
   }
 
   async function handleImportSelected() {
-    const items = results.filter((r) => selected.has(r.cnpj));
+    const items = results.filter((r) => selected.has(r.id) && r.phone);
     if (items.length === 0) return;
 
     setImporting(true);
@@ -115,23 +120,30 @@ export function CnpjFilterTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           leads: items.map((item) => ({
-            name: item.socioPrincipal || item.nomeFantasia,
+            name:
+              item.socioPrincipal ||
+              item.nomeFantasia ||
+              item.razaoSocial ||
+              "Contato empresarial",
             phone: item.phone,
             email: item.email,
             companyName: item.nomeFantasia || item.razaoSocial,
             source: "CNPJ_FILTER",
-            cnpjData: {
-              cnpj: item.cnpj,
-              razaoSocial: item.razaoSocial,
-              nomeFantasia: item.nomeFantasia,
-              cnaePrincipal: item.cnaePrincipal,
-              dataAbertura: item.dataAbertura,
-              porte: item.porte,
-              capitalSocial: item.capitalSocial,
-              situacaoCadastral: item.situacaoCadastral,
-              enderecoCompleto: item.enderecoCompleto,
-              qsa: item.qsa,
-            },
+            notes: `Descoberta: ${item.discoverySource}${item.registrySource ? ` | Cadastro: ${item.registrySource}` : ""}${item.website ? ` | Site: ${item.website}` : ""}`,
+            cnpjData: item.cnpj
+              ? {
+                  cnpj: item.cnpj,
+                  razaoSocial: item.razaoSocial || "Não informado",
+                  nomeFantasia: item.nomeFantasia,
+                  cnaePrincipal: item.cnaePrincipal || "Não informado",
+                  dataAbertura: item.dataAbertura || null,
+                  porte: item.porte || null,
+                  capitalSocial: item.capitalSocial,
+                  situacaoCadastral: item.situacaoCadastral,
+                  enderecoCompleto: item.enderecoCompleto,
+                  qsa: item.qsa,
+                }
+              : undefined,
           })),
         }),
       });
@@ -147,7 +159,9 @@ export function CnpjFilterTab({
     }
   }
 
-  const allSelected = results.length > 0 && selected.size === results.length;
+  const allSelected =
+    importableResults.length > 0 &&
+    importableResults.every((item) => selected.has(item.id));
 
   return (
     <div className="space-y-4">
@@ -155,12 +169,13 @@ export function CnpjFilterTab({
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Filter className="h-4 w-4 text-primary" />
-            Busca automática de empresas por CNAE
+            Busca automática de estabelecimentos por nicho
           </CardTitle>
           <CardDescription>
-            Encontre empresas automaticamente pelos CNAEs do ICP da Noronha e
-            pela cidade/UF cadastradas no perfil. A busca requer token CNPJ.ws
-            do plano Premium e retorna dados cadastrais e QSA quando disponíveis.
+            Descubra estabelecimentos por nichos compatíveis com refrigeração.
+            Por padrão, a busca cobre o Brasil; cidade, estado e região são
+            filtros opcionais. CNPJ e QSA só aparecem quando a fonte pública os
+            disponibiliza.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -242,11 +257,33 @@ export function CnpjFilterTab({
             ) : null}
 
             <div className="space-y-1.5">
+              <Label htmlFor="filter-region">Região</Label>
+              <Select
+                id="filter-region"
+                value={region}
+                onChange={(e) => {
+                  setRegion(e.target.value);
+                  if (e.target.value) setUf("");
+                }}
+              >
+                <option value="">Brasil todo / todas as regiões</option>
+                {BRAZIL_REGIONS.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
               <Label htmlFor="filter-uf">Estado (UF)</Label>
               <Select
                 id="filter-uf"
                 value={uf}
-                onChange={(e) => setUf(e.target.value)}
+                onChange={(e) => {
+                  setUf(e.target.value);
+                  if (e.target.value) setRegion("");
+                }}
               >
                 <option value="">Todos os estados</option>
                 {BRAZIL_UFS.map((state) => (
@@ -263,7 +300,7 @@ export function CnpjFilterTab({
                 id="filter-city"
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
-                placeholder="Opcional: São Paulo, Campinas..."
+                placeholder="Opcional: cidade"
               />
             </div>
 
@@ -272,7 +309,7 @@ export function CnpjFilterTab({
                 {loading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Consultando CNPJs...
+                    Buscando estabelecimentos...
                   </>
                 ) : (
                   <>
@@ -307,9 +344,9 @@ export function CnpjFilterTab({
           ) : null}
           {hasMore ? (
             <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
-              O provedor informa mais resultados além dos carregados nesta
-              consulta. A busca apresenta até 40 empresas por vez para controlar
-              o tempo e o limite de requisições.
+              A busca apresenta até 40 estabelecimentos por vez. Resultados de
+              Google Places/Overpass são amostrais, não uma listagem nacional
+              exaustiva.
             </p>
           ) : null}
         </CardContent>
@@ -323,8 +360,9 @@ export function CnpjFilterTab({
                 Empresas Encontradas ({results.length})
               </CardTitle>
               <CardDescription>
-                Selecione empresas encontradas automaticamente por CNAE e
-                localização para salvar na base com telefone e QSA disponíveis.
+                Selecione estabelecimentos com telefone para salvar na base.
+                O CNPJ e o QSA aparecem apenas quando disponíveis nas fontes
+                cadastrais abertas.
               </CardDescription>
             </div>
 
@@ -352,7 +390,9 @@ export function CnpjFilterTab({
                         checked={allSelected}
                         onChange={(e) => {
                           if (e.target.checked) {
-                            setSelected(new Set(results.map((r) => r.cnpj)));
+                            setSelected(
+                              new Set(importableResults.map((r) => r.id))
+                            );
                           } else {
                             setSelected(new Set());
                           }
@@ -360,7 +400,7 @@ export function CnpjFilterTab({
                       />
                     </th>
                     <th className="pb-2 pr-4">Empresa / CNPJ</th>
-                    <th className="pb-2 pr-4">Sócio / QSA</th>
+                    <th className="pb-2 pr-4">Contato / QSA</th>
                     <th className="pb-2 pr-4">Porte / Capital</th>
                     <th className="pb-2 pr-4">Abertura</th>
                     <th className="pb-2 pr-4">Localização</th>
@@ -369,37 +409,107 @@ export function CnpjFilterTab({
                 </thead>
                 <tbody className="divide-y">
                   {results.map((item) => (
-                    <tr key={item.cnpj} className="hover:bg-muted/30">
+                    <tr key={item.id} className="hover:bg-muted/30">
                       <td className="py-2.5 pr-3">
                         <Checkbox
-                          checked={selected.has(item.cnpj)}
+                          checked={selected.has(item.id)}
+                          disabled={!item.phone}
                           onChange={(e) => {
                             const next = new Set(selected);
-                            if (e.target.checked) next.add(item.cnpj);
-                            else next.delete(item.cnpj);
+                            if (e.target.checked) next.add(item.id);
+                            else next.delete(item.id);
                             setSelected(next);
                           }}
                         />
                       </td>
                       <td className="py-2.5 pr-4">
                         <div className="font-medium">{item.nomeFantasia}</div>
+                        {item.razaoSocial ? (
+                          <div className="max-w-[200px] truncate text-[10px] text-muted-foreground">
+                            {item.razaoSocial}
+                          </div>
+                        ) : null}
                         <div className="max-w-[200px] truncate text-[10px] text-muted-foreground">
-                          {item.razaoSocial}
+                          {item.cnaePrincipal ||
+                            `${item.category} (CNAE não confirmado)`}
                         </div>
-                        <div className="max-w-[200px] truncate text-[10px] text-muted-foreground">
-                          {item.cnaePrincipal}
+                        {item.cnpj ? (
+                          <div className="font-mono text-[11px] text-muted-foreground">
+                            {formatCnpj(item.cnpj)}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-muted-foreground">
+                            CNPJ não disponível
+                          </div>
+                        )}
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          <Badge variant="outline">{item.discoverySource}</Badge>
+                          {item.registrySource ? (
+                            <Badge variant="secondary">
+                              {item.registrySource}
+                            </Badge>
+                          ) : null}
                         </div>
-                        <div className="font-mono text-[11px] text-muted-foreground">
-                          {formatCnpj(item.cnpj)}
+                        <div className="mt-1 max-w-[240px] text-[9px] text-muted-foreground">
+                          Nome: {item.fieldSources.company} · Endereço:{" "}
+                          {item.fieldSources.address} · Telefone:{" "}
+                          {item.fieldSources.phone}
+                          {item.cnpj ? (
+                            <>
+                              {" "}· CNPJ:{" "}
+                              {item.fieldSources.cnpj ??
+                                item.registrySource ??
+                                item.discoverySource}
+                            </>
+                          ) : null}
+                          {item.qsa.length > 0 ? (
+                            <>
+                              {" "}· QSA:{" "}
+                              {item.fieldSources.qsa ?? item.registrySource}
+                            </>
+                          ) : null}
+                          {item.cnaePrincipal ? (
+                            <>
+                              {" "}· CNAE:{" "}
+                              {item.fieldSources.cnae ??
+                                item.registrySource ??
+                                "não confirmado"}
+                            </>
+                          ) : (
+                            <> · CNAE não confirmado</>
+                          )}
+                          {item.email ? (
+                            <>
+                              {" "}· E-mail: {item.fieldSources.email ?? item.discoverySource}
+                            </>
+                          ) : null}
+                          {item.website ? (
+                            <>
+                              {" "}· Site: {item.fieldSources.website ?? item.discoverySource}
+                            </>
+                          ) : null}
                         </div>
                         {item.email ? (
                           <div className="max-w-[200px] truncate text-[10px] text-muted-foreground">
                             {item.email}
                           </div>
                         ) : null}
+                        {item.website ? (
+                          <a
+                            href={item.website}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="block max-w-[200px] truncate text-[10px] text-primary hover:underline"
+                          >
+                            {item.website}
+                          </a>
+                        ) : null}
                       </td>
                       <td className="max-w-[240px] py-2.5 pr-4">
-                        <div>{item.socioPrincipal}</div>
+                        <div>
+                          {item.socioPrincipal ||
+                            "Contato/QSA não disponível"}
+                        </div>
                         {item.qsa.length > 0 ? (
                           <ul className="mt-1 space-y-0.5 text-[10px] text-muted-foreground">
                             {item.qsa.slice(0, 5).map((partner, index) => (
@@ -432,6 +542,11 @@ export function CnpjFilterTab({
                       </td>
                       <td className="py-2.5 font-mono">
                         {item.phone || "Não informado"}
+                        {!item.phone ? (
+                          <div className="text-[10px] text-muted-foreground">
+                            Sem telefone para importar
+                          </div>
+                        ) : null}
                       </td>
                     </tr>
                   ))}

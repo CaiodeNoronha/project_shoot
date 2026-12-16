@@ -82,8 +82,9 @@ export function IcpDiscoveryTab({
   >("ALL");
   const [antiCompetitor, setAntiCompetitor] = React.useState(true);
   const [antiDuplicate, setAntiDuplicate] = React.useState(true);
-  const [city, setCity] = React.useState(initialProfile?.cidade ?? "");
-  const [uf, setUf] = React.useState(initialProfile?.uf ?? "");
+  const [city, setCity] = React.useState("");
+  const [uf, setUf] = React.useState("");
+  const [region, setRegion] = React.useState("");
 
   const [loading, setLoading] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
@@ -118,6 +119,7 @@ export function IcpDiscoveryTab({
           antiDuplicate,
           city,
           uf,
+          region: region || undefined,
         }),
       });
       const data = await response.json();
@@ -135,8 +137,8 @@ export function IcpDiscoveryTab({
       setSelectedCnpjs(
         new Set(
           payload.companies
-            .filter((c) => Boolean(c.normalizedWhatsapp || c.rawPhone))
-            .map((c) => c.cnpj)
+            .filter((c) => Boolean(c.rawPhone))
+            .map((c) => c.id ?? c.cnpj)
         )
       );
     } catch (err) {
@@ -150,8 +152,13 @@ export function IcpDiscoveryTab({
 
   const selectedCompanies: IcpDiscoveredCompany[] = React.useMemo(() => {
     if (!discovery) return [];
-    return discovery.companies.filter((c) => selectedCnpjs.has(c.cnpj));
+    return discovery.companies.filter((c) =>
+      selectedCnpjs.has(c.id ?? c.cnpj)
+    );
   }, [discovery, selectedCnpjs]);
+  const campaignCompanies = selectedCompanies.filter((company) =>
+    Boolean(company.normalizedWhatsapp)
+  );
 
   async function handleImportOnly() {
     if (selectedCompanies.length === 0) return;
@@ -164,24 +171,24 @@ export function IcpDiscoveryTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           leads: selectedCompanies.map((c) => ({
-            name: c.partnerFirstName,
+            name: c.managingPartnerFullName || c.nomeFantasia,
             phone: c.normalizedWhatsapp ?? c.rawPhone,
             email: c.email,
             companyName: c.nomeFantasia || c.razaoSocial,
             source: "CNPJ_FILTER",
-            notes: `Score ICP: ${c.fitScore}/100 | Sócio-Admin: ${c.managingPartnerFullName} | ${c.fitJustification}`,
-            cnpjData: {
+            notes: `Score ICP: ${c.fitScore}/100 | Contato: ${c.managingPartnerFullName} | ${c.fitJustification} | Descoberta: ${c.discoverySource}${c.registrySource ? ` | Cadastro: ${c.registrySource}` : ""}${c.website ? ` | Site: ${c.website}` : ""}`,
+            cnpjData: c.cnpj ? {
               cnpj: c.cnpj,
-              razaoSocial: c.razaoSocial,
+              razaoSocial: c.razaoSocial || "Não informado",
               nomeFantasia: c.nomeFantasia,
-              cnaePrincipal: c.cnaePrincipal,
+              cnaePrincipal: c.cnaePrincipal || "Não informado",
               dataAbertura: c.dataAbertura,
               porte: c.porte,
               capitalSocial: c.capitalSocial,
               situacaoCadastral: c.situacaoCadastral,
               enderecoCompleto: c.enderecoCompleto,
               qsa: c.qsa,
-            },
+            } : undefined,
           })),
         }),
       });
@@ -200,7 +207,7 @@ export function IcpDiscoveryTab({
   }
 
   async function handleLaunchCampaign() {
-    if (selectedCompanies.length === 0) return;
+    if (campaignCompanies.length === 0) return;
     setLaunching(true);
     setError(null);
     setLaunchFeedback(null);
@@ -211,7 +218,7 @@ export function IcpDiscoveryTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           campaignName: campaignName.trim() || undefined,
-          companies: selectedCompanies,
+          companies: campaignCompanies,
         }),
       });
       const data = await response.json();
@@ -286,10 +293,10 @@ export function IcpDiscoveryTab({
                 ).
               </CardDescription>
               <p className="mt-2 max-w-3xl text-xs text-muted-foreground">
-                Busca empresas por CNAEs compatíveis com refrigeração usando a
-                cidade/UF do perfil. A pesquisa automática usa o CNPJ.ws
-                (plano Premium); os dados retornam com telefone, endereço e QSA
-                quando disponíveis.
+                Busca estabelecimentos de nichos compatíveis com refrigeração.
+                Por padrão, busca em todo o Brasil via Google Places ou
+                OpenStreetMap; o CNAE oficial, CNPJ e QSA são exibidos somente
+                quando disponíveis nas fontes públicas.
               </p>
             </div>
 
@@ -311,7 +318,7 @@ export function IcpDiscoveryTab({
                   id="icp-city"
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
-                  placeholder="Cidade do perfil da empresa"
+                  placeholder="Opcional; Brasil todo por padrão"
                 />
               </div>
 
@@ -321,9 +328,33 @@ export function IcpDiscoveryTab({
                   id="icp-uf"
                   maxLength={2}
                   value={uf}
-                  onChange={(e) => setUf(e.target.value.toUpperCase())}
+                  onChange={(e) => {
+                    setUf(e.target.value.toUpperCase());
+                    if (e.target.value) setRegion("");
+                  }}
                   placeholder="SP"
                 />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="icp-region">Região</Label>
+                <Select
+                  id="icp-region"
+                  value={region}
+                  onChange={(e) => {
+                    setRegion(e.target.value);
+                    if (e.target.value) setUf("");
+                  }}
+                >
+                  <option value="">Brasil todo</option>
+                  {["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"].map(
+                    (item) => (
+                      <option key={item} value={item}>
+                        {item}
+                      </option>
+                    )
+                  )}
+                </Select>
               </div>
 
               <div className="space-y-1.5">
@@ -405,7 +436,7 @@ export function IcpDiscoveryTab({
                 {loading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Buscando empresas reais por CNAE...
+                    Buscando estabelecimentos no Brasil...
                   </>
                 ) : (
                   <>
@@ -475,9 +506,9 @@ export function IcpDiscoveryTab({
                   ) : null}
                 </div>
                 <CardDescription className="mt-1">
-                  O primeiro nome do Sócio-Administrador (QSA) é extraído
-                  automaticamente como contato principal (
-                  <code className="font-mono">lead.name</code>).
+                  Quando disponível, o Sócio-Administrador (QSA) é priorizado
+                  como contato principal; sem QSA, usamos o nome do
+                  estabelecimento.
                 </CardDescription>
               </div>
 
@@ -505,7 +536,7 @@ export function IcpDiscoveryTab({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={launching || selectedCompanies.length === 0}
+                  disabled={launching || campaignCompanies.length === 0}
                   onClick={handleLaunchCampaign}
                 >
                   {launching ? (
@@ -514,7 +545,7 @@ export function IcpDiscoveryTab({
                     <Send className="h-4 w-4" />
                   )}
                   Disparar Campanha para Selecionados (
-                  {selectedCompanies.length})
+                  {campaignCompanies.length})
                 </Button>
               </div>
             </div>
@@ -539,24 +570,25 @@ export function IcpDiscoveryTab({
             ) : null}
             {discovery.hasMore ? (
               <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
-                O provedor informa mais resultados além dos carregados nesta
-                consulta; foram exibidas até 40 empresas para controlar tempo e
-                limite de requisições.
+                A busca apresenta até 40 estabelecimentos por vez. Os resultados
+                nacionais são amostrais, não uma listagem exaustiva.
               </p>
             ) : null}
             {discovery.companies.length === 0 ? (
               <p className="py-6 text-center text-xs text-muted-foreground">
                 Nenhuma empresa compatível encontrada com os filtros atuais.
-                Confira os CNPJs, CNAEs alvo e filtros de Porte/Momento.
+                Tente outra região; as fontes abertas não representam um
+                cadastro empresarial exaustivo.
               </p>
             ) : (
               discovery.companies.map((company) => {
-                const isSelected = selectedCnpjs.has(company.cnpj);
+                const companyId = company.id || company.cnpj || company.nomeFantasia;
+                const isSelected = selectedCnpjs.has(companyId);
                 const hasWhatsapp = Boolean(company.normalizedWhatsapp);
 
                 return (
                   <div
-                    key={company.cnpj}
+                    key={companyId}
                     className={`rounded-xl border p-4 transition-colors ${
                       isSelected ? "border-primary/40 bg-primary/5" : "bg-card"
                     }`}
@@ -566,10 +598,11 @@ export function IcpDiscoveryTab({
                         <Checkbox
                           className="mt-1"
                           checked={isSelected}
+                          disabled={!company.rawPhone}
                           onChange={(e) => {
                             const next = new Set(selectedCnpjs);
-                            if (e.target.checked) next.add(company.cnpj);
-                            else next.delete(company.cnpj);
+                            if (e.target.checked) next.add(companyId);
+                            else next.delete(companyId);
                             setSelectedCnpjs(next);
                           }}
                         />
@@ -580,38 +613,68 @@ export function IcpDiscoveryTab({
                             <span className="text-sm font-bold">
                               {company.nomeFantasia}
                             </span>
-                            {company.razaoSocial !== company.nomeFantasia ? (
+                            {company.razaoSocial &&
+                            company.razaoSocial !== company.nomeFantasia ? (
                               <span className="text-xs text-muted-foreground">
                                 {company.razaoSocial}
                               </span>
                             ) : null}
                             <span className="font-mono text-xs text-muted-foreground">
-                              {formatCnpj(company.cnpj)}
+                              {company.cnpj
+                                ? formatCnpj(company.cnpj)
+                                : "CNPJ não disponível"}
                             </span>
-                            <Badge variant="secondary">{company.porte}</Badge>
+                            {company.porte !== "Não informado" ? (
+                              <Badge variant="secondary">{company.porte}</Badge>
+                            ) : null}
                             <Badge variant="outline">
                               {company.momentLabel}
                             </Badge>
                           </div>
 
                           <p className="text-xs text-muted-foreground">
-                            {company.cnaePrincipal} •{" "}
+                            {company.cnaePrincipal || "CNAE não confirmado"} •{" "}
                             {[company.cidade, company.uf].filter(Boolean).join("/")} •{" "}
                             <span className="inline-flex items-center gap-1">
                               <MapPin className="h-3 w-3" />
                               {company.enderecoCompleto}
                             </span>
                           </p>
+                          {company.email || company.website ? (
+                            <p className="flex flex-wrap gap-x-3 text-xs">
+                              {company.email ? (
+                                <span className="text-muted-foreground">
+                                  E-mail: {company.email}
+                                </span>
+                              ) : null}
+                              {company.website ? (
+                                <a
+                                  href={company.website}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-primary hover:underline"
+                                >
+                                  Site
+                                </a>
+                              ) : null}
+                            </p>
+                          ) : null}
 
                           <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
-                            <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                              <UserCheck className="h-3.5 w-3.5 text-primary" />
-                              Sócio-Admin (QSA):{" "}
-                              {company.managingPartnerFullName} →{" "}
-                              <Badge variant="info" className="ml-1">
-                                Contato: {company.partnerFirstName}
-                              </Badge>
-                            </span>
+                            {company.qsa.length > 0 ? (
+                              <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                                <UserCheck className="h-3.5 w-3.5 text-primary" />
+                                Sócio-Admin (QSA):{" "}
+                                {company.managingPartnerFullName} →{" "}
+                                <Badge variant="info" className="ml-1">
+                                  Contato: {company.partnerFirstName}
+                                </Badge>
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">
+                                QSA não disponível na fonte consultada
+                              </span>
+                            )}
 
                             <span className="inline-flex items-center gap-1.5 font-mono">
                               <Phone className="h-3.5 w-3.5 text-muted-foreground" />
@@ -621,7 +684,60 @@ export function IcpDiscoveryTab({
                                 company.phoneStatusLabel
                               )}
                             </span>
+                            <Badge variant="outline">
+                              Descoberta:{" "}
+                              {company.discoverySource ?? "não informada"}
+                            </Badge>
+                            {company.registrySource ? (
+                              <Badge variant="secondary">
+                                Cadastro: {company.registrySource}
+                              </Badge>
+                            ) : null}
                           </div>
+                          {company.fieldSources ? (
+                            <p className="text-[10px] text-muted-foreground">
+                              Nome: {company.fieldSources.company} · Endereço:{" "}
+                              {company.fieldSources.address} · Telefone:{" "}
+                              {company.fieldSources.phone}
+                              {company.cnpj ? (
+                                <>
+                                  {" "}· CNPJ:{" "}
+                                  {company.fieldSources.cnpj ??
+                                    company.registrySource ??
+                                    company.discoverySource}
+                                </>
+                              ) : null}
+                              {company.qsa.length > 0 ? (
+                                <>
+                                  {" "}· QSA:{" "}
+                                  {company.fieldSources.qsa ??
+                                    company.registrySource}
+                                </>
+                              ) : null}
+                              {company.cnaePrincipal ? (
+                                <>
+                                  {" "}· CNAE:{" "}
+                                  {company.fieldSources.cnae ??
+                                    company.registrySource ??
+                                    "não confirmado"}
+                                </>
+                              ) : null}
+                              {company.email ? (
+                                <>
+                                  {" "}· E-mail:{" "}
+                                  {company.fieldSources.email ??
+                                    company.discoverySource}
+                                </>
+                              ) : null}
+                              {company.website ? (
+                                <>
+                                  {" "}· Site:{" "}
+                                  {company.fieldSources.website ??
+                                    company.discoverySource}
+                                </>
+                              ) : null}
+                            </p>
+                          ) : null}
 
                           <div className="rounded-lg border bg-background/70 p-2.5 text-[11px]">
                             <p className="font-medium text-foreground">

@@ -39,13 +39,16 @@ Plataforma SaaS B2B all-in-one de **Prospecção Ativa no WhatsApp (API Oficial 
 
 O build de produção gera o Prisma Client antes de compilar o Next.js (`prisma generate && next build`).
 
-### Busca automática de empresas por CNAE
+### Descoberta de empresas por nicho
 
-A descoberta de empresas por CNAE e município usa a API Comercial do CNPJ.ws,
-disponível no plano Premium. Configure `CNPJ_WS_API_TOKEN` no `.env` local e
-nas variáveis de ambiente da Vercel. A aplicação consulta os CNAEs do ICP e a
-cidade/UF do perfil; o provedor limita a assinatura a 500 requisições por minuto
-e pode ter defasagem cadastral de até 45 dias. Sem token válido, com plano sem
-acesso ao endpoint ou ao atingir o limite, a tela exibe a mensagem retornada
-para orientar a configuração ou a nova tentativa. Consulte a
-[documentação oficial de pesquisa de empresas](https://docs.cnpj.ws/referencia-de-api/api-comercial/pesquisa-de-empresas).
+A busca automática cobre o Brasil por padrão e permite filtrar por cidade, UF
+ou região. Quando `GOOGLE_PLACES_API_KEY` está configurada, usa Google Places;
+sem ela, usa OpenStreetMap/Overpass sem exigir token. O Google Places pode
+exigir faturamento habilitado e cobrar pelo uso. As fontes de descoberta
+retornam amostras limitadas e não garantem CNPJ ou QSA.
+
+Quando a fonte de descoberta disponibiliza um CNPJ, os dados cadastrais são
+enriquecidos via BrasilAPI, MinhaReceita ou OpenCNPJ, sem depender de
+`CNPJ_WS_API_TOKEN`. A interface identifica a fonte de descoberta e a fonte
+cadastral usada, e informa quando CNPJ/QSA não estão disponíveis. A consulta
+aberta do OpenCNPJ é por CNPJ conhecido; não é usada como busca global por CNAE.

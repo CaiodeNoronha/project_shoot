@@ -19,6 +19,7 @@ function normalizeCnaeDigits(cnae: string | null | undefined): string {
 
 function mapPorte(rawPorte: string): IcpDiscoveredCompany["porte"] {
   const porte = rawPorte.toUpperCase();
+  if (!porte) return "Não informado";
   if (porte.includes("MEI")) return "MEI";
   if (porte.includes("EPP") || porte.includes("PEQUENO")) return "EPP";
   if (porte.includes("MICRO")) return "ME";
@@ -34,7 +35,7 @@ function calculateAgeDays(openingDate: string): number | null {
 
 export async function discoverIcpCompatibleLeads(
   filters: IcpDiscoveryFilters,
-  location: { city?: string; uf?: string }
+  location: { city?: string; uf?: string; region?: string }
 ): Promise<IcpDiscoveryResponse> {
   const profile = await getActiveBusinessProfile();
   if (!profile) {
@@ -65,8 +66,10 @@ export async function discoverIcpCompatibleLeads(
 
   const search = await searchCnpjCompanies({
     cnaes,
-    city: location.city || profile.cidade,
-    uf: location.uf || profile.uf,
+    searchTerms: targets.map((target) => target.descricao),
+    city: location.city,
+    uf: location.uf,
+    region: location.region,
     limit: 40,
   });
   const [existingPhones, existingCnpjs] = await Promise.all([
@@ -78,13 +81,20 @@ export async function discoverIcpCompatibleLeads(
   const companies: IcpDiscoveredCompany[] = [];
   let filteredCompetitorsCount = 0;
   let filteredDuplicatesCount = 0;
+  const notices = [...search.notices];
 
   for (const candidate of search.results) {
+    const candidateCnaes = [
+      candidate.cnaeCodigo,
+      ...candidate.cnaesSecundarios.map((item) => item.codigo),
+    ]
+      .map(normalizeCnaeDigits)
+      .filter(Boolean);
     const primaryCnae = normalizeCnaeDigits(candidate.cnaeCodigo);
-    const isNoronhaCompetitor = primaryCnae === NORONHA_CNAE_DIGITS;
+    const isNoronhaCompetitor = candidateCnaes.includes(NORONHA_CNAE_DIGITS);
     const isProfileCompetitor =
       Boolean(profile.cnaeCodigo) &&
-      primaryCnae === normalizeCnaeDigits(profile.cnaeCodigo);
+      candidateCnaes.includes(normalizeCnaeDigits(profile.cnaeCodigo));
     const isCompetitor = isNoronhaCompetitor || isProfileCompetitor;
 
     if (
@@ -96,22 +106,30 @@ export async function discoverIcpCompatibleLeads(
     }
 
     const matchedTargetIndex = targets.findIndex((target) =>
-      [candidate.cnaeCodigo, ...candidate.cnaesSecundarios.map((item) => item.codigo)].some(
+      candidateCnaes.some(
         (cnae) =>
-          normalizeCnaeDigits(cnae) === normalizeCnaeDigits(target.codigo)
+          cnae === normalizeCnaeDigits(target.codigo)
       )
     );
-    const target = targets[Math.max(0, matchedTargetIndex)];
+    const target = matchedTargetIndex >= 0 ? targets[matchedTargetIndex] : null;
 
     const porte = mapPorte(candidate.porte);
-    if (filters.porte !== "ALL" && porte !== filters.porte) continue;
+    if (
+      filters.porte !== "ALL" &&
+      porte !== "Não informado" &&
+      porte !== filters.porte
+    ) {
+      continue;
+    }
 
     const ageDays = calculateAgeDays(candidate.dataAbertura);
     if (
       (filters.moment === "RECENT_90D" &&
-        (ageDays === null || ageDays > 90)) ||
+        ageDays !== null &&
+        ageDays > 90) ||
       (filters.moment === "CONSOLIDATED_1Y" &&
-        (ageDays === null || ageDays < 365))
+        ageDays !== null &&
+        ageDays < 365)
     ) {
       continue;
     }
@@ -119,8 +137,9 @@ export async function discoverIcpCompatibleLeads(
     const phone = normalizeBrazilianContactPhone(candidate.phone);
     const normalizedWhatsapp =
       phone.isMobile && phone.normalized ? phone.normalized : null;
+    const cleanCnpj = candidate.cnpj ? sanitizeCnpj(candidate.cnpj) : "";
     const isDuplicate =
-      cnpjSet.has(sanitizeCnpj(candidate.cnpj)) ||
+      Boolean(cleanCnpj && cnpjSet.has(cleanCnpj)) ||
       Boolean(phone.normalized && phoneSet.has(phone.normalized));
     if (filters.antiDuplicate && isDuplicate) {
       filteredDuplicatesCount += 1;
@@ -129,11 +148,11 @@ export async function discoverIcpCompatibleLeads(
 
     const partnerInfo = extractManagingPartnerFirstName(
       candidate.qsa,
-      candidate.socioPrincipal
+      candidate.socioPrincipal || candidate.nomeFantasia
     );
     const fitScore = Math.max(
       70,
-      96 - Math.max(0, matchedTargetIndex) * 4
+      matchedTargetIndex >= 0 ? 96 - matchedTargetIndex * 4 : 70
     );
     const dateLabel =
       ageDays === null
@@ -143,6 +162,7 @@ export async function discoverIcpCompatibleLeads(
           : "Consolidada (+1 ano)";
 
     companies.push({
+      id: candidate.id,
       cnpj: candidate.cnpj,
       razaoSocial: candidate.razaoSocial,
       nomeFantasia: candidate.nomeFantasia,
@@ -174,13 +194,25 @@ export async function discoverIcpCompatibleLeads(
       fitScore,
       fitJustification: target
         ? `Encontrada pela atividade compatível com ${target.codigo} (${target.descricao}). ${target.motivo}`
-        : "Encontrada pela consulta automática de CNAEs-alvo do perfil.",
+        : candidate.cnaeCodigo
+          ? `Encontrada por busca de estabelecimento; CNAE cadastral ${candidate.cnaePrincipal} não correspondeu a um CNAE-alvo configurado.`
+          : `Encontrada por busca de estabelecimento compatível com o nicho; CNAE oficial não disponível para confirmação.`,
       personalizedOpener: profile.approachTrigger
         .replace(/\{\{\s*nome\s*\}\}/gi, partnerInfo.firstName)
         .replace(/\{\{\s*empresa\s*\}\}/gi, candidate.nomeFantasia),
       isCompetitor,
       isDuplicate,
+      fieldSources: candidate.fieldSources,
+      discoverySource: candidate.discoverySource,
+      registrySource: candidate.registrySource,
+      website: candidate.website,
     });
+  }
+
+  if (search.results.some((candidate) => !candidate.cnaeCodigo)) {
+    notices.push(
+      "A trava bloqueia o CNAE 2823-2/00 e o CNAE próprio quando identificados. Estabelecimentos sem CNPJ/CNAE oficial não podem ser verificados cadastralmente."
+    );
   }
 
   companies.sort((a, b) => b.fitScore - a.fitScore);
@@ -189,7 +221,7 @@ export async function discoverIcpCompatibleLeads(
     profile: { ...profile, icpTargetCnaes: targets },
     companies,
     lookupErrors: search.errors,
-    notices: search.notices,
+    notices,
     totalAvailable: search.totalAvailable,
     hasMore: search.hasMore,
     stats: {

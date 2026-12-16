@@ -16,6 +16,7 @@ const cnpjSearchSchema = z.object({
   endDate: z.string().optional(),
   uf: z.string().max(2).optional().default(""),
   city: z.string().optional(),
+  region: z.enum(["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"]).optional(),
   porte: z.enum(["ALL", "MEI", "ME", "EPP", "DEMAIS"]).optional().default("ALL"),
 });
 
@@ -40,8 +41,6 @@ export async function POST(request: Request) {
     const data = await searchCnpjByFilters({
       ...parsed.data,
       targetCnaes,
-      defaultCity: profile?.cidade,
-      defaultUf: profile?.uf,
     });
     return NextResponse.json(data);
   } catch (error) {
@@ -50,10 +49,10 @@ export async function POST(request: Request) {
       error instanceof Error
         ? error.message
         : "Falha inesperada na busca automática de empresas.";
-    const status = message.includes("token CNPJ_WS_API_TOKEN")
-      ? 503
-      : message.includes("HTTP 429")
-        ? 429
+    const status =
+      message.includes("Cadastre") ||
+      message.includes("CNAE concorrente")
+        ? 400
         : 502;
     return NextResponse.json(
       { error: message },

@@ -12,6 +12,7 @@ import {
   Users,
 } from "lucide-react";
 import { sanitizeAndValidateMobile } from "@/lib/leadSanitizer";
+import { formatCnpj } from "@/lib/utils";
 import type {
   GoogleMapsCandidate,
   ImportLeadsSummary,
@@ -42,8 +43,8 @@ interface TabCallbackProps {
 // =============================================================================
 
 export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
-  const [keyword, setKeyword] = React.useState("Clínica Odontológica");
-  const [cityState, setCityState] = React.useState("São Paulo, SP");
+  const [keyword, setKeyword] = React.useState("supermercados e indústria alimentícia");
+  const [cityState, setCityState] = React.useState("");
   const [radiusKm, setRadiusKm] = React.useState("15");
   const [minRating, setMinRating] = React.useState("4.0");
   const [loading, setLoading] = React.useState(false);
@@ -74,7 +75,7 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
       const list = (data.results ?? []) as GoogleMapsCandidate[];
       setResults(list);
       setNotice(data.notice || null);
-      setSelected(new Set(list.map((item) => item.id)));
+      setSelected(new Set(list.filter((item) => item.phone).map((item) => item.id)));
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Erro ao buscar locais.");
     } finally {
@@ -92,12 +93,32 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          leads: items.map((item) => ({
-            name: item.name,
+          leads: items.filter((item) => item.phone).map((item) => ({
+            name:
+              item.qsa?.find((partner) =>
+                /administrador|diretor|presidente|titular|gerente|propriet[aá]rio|representante/i.test(
+                  partner.qualificacao
+                )
+              )?.nome || item.name,
             phone: item.phone,
+            email: item.email,
             companyName: item.name,
             source: "GOOGLE_MAPS",
-            notes: `${item.category} | Rating ${item.rating}★ (${item.reviewsCount} avaliações) | ${item.address}`,
+            notes: `${item.category} | Descoberta: ${item.discoverySource ?? "Google Places"}${item.registrySource ? ` | Cadastro: ${item.registrySource}` : ""} | ${item.address}${item.website ? ` | Site: ${item.website}` : ""}`,
+            cnpjData: item.cnpj
+              ? {
+                  cnpj: item.cnpj,
+                  razaoSocial: item.razaoSocial || item.name,
+                  nomeFantasia: item.name,
+                  cnaePrincipal: item.cnaePrincipal || "Não informado",
+                  dataAbertura: item.dataAbertura,
+                  porte: item.porte,
+                  capitalSocial: item.capitalSocial,
+                  situacaoCadastral: item.situacaoCadastral || "Não consultada",
+                  enderecoCompleto: item.address,
+                  qsa: item.qsa,
+                }
+              : undefined,
           })),
         }),
       });
@@ -118,8 +139,8 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
             Extrator Google Maps B2B
           </CardTitle>
           <CardDescription>
-            Capture estabelecimentos locais filtrados por nicho, região, raio e
-            nota mínima no Google.
+            Descubra estabelecimentos por nicho no Brasil todo ou limite por
+            cidade/UF. Sem a chave do Google Places, usa OpenStreetMap/Overpass.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -136,13 +157,12 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="gm-city">Cidade / Estado</Label>
+              <Label htmlFor="gm-city">Cidade / Estado (opcional)</Label>
               <Input
                 id="gm-city"
                 value={cityState}
                 onChange={(e) => setCityState(e.target.value)}
-                placeholder="São Paulo, SP"
-                required
+                placeholder="Brasil todo por padrão"
               />
             </div>
 
@@ -182,7 +202,7 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
                 ) : (
                   <>
                     <Search className="h-4 w-4" />
-                    Buscar no Google Maps
+                    Buscar estabelecimentos
                   </>
                 )}
               </Button>
@@ -205,8 +225,8 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
                 Resultados Encontrados ({results.length})
               </CardTitle>
               <CardDescription>
-                Telefones fixos serão filtrados automaticamente na importação
-                pelo <code className="font-mono">leadSanitizer</code>.
+                Celulares podem ser usados em campanhas; telefones empresariais
+                são preservados no CRM e não ativam disparos automáticos.
               </CardDescription>
             </div>
             <Button
@@ -231,11 +251,20 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
                     <th className="pb-2 pr-3">
                       <Checkbox
                         checked={
-                          results.length > 0 && selected.size === results.length
+                          results.filter((item) => item.phone).length > 0 &&
+                          results
+                            .filter((item) => item.phone)
+                            .every((item) => selected.has(item.id))
                         }
                         onChange={(e) => {
                           if (e.target.checked)
-                            setSelected(new Set(results.map((r) => r.id)));
+                            setSelected(
+                              new Set(
+                                results
+                                  .filter((r) => r.phone)
+                                  .map((r) => r.id)
+                              )
+                            );
                           else setSelected(new Set());
                         }}
                       />
@@ -255,6 +284,7 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
                         <td className="py-2.5 pr-3">
                           <Checkbox
                             checked={selected.has(place.id)}
+                            disabled={!place.phone}
                             onChange={(e) => {
                               const next = new Set(selected);
                               if (e.target.checked) next.add(place.id);
@@ -265,6 +295,69 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
                         </td>
                         <td className="py-2.5 pr-4 font-medium">
                           {place.name}
+                          {place.cnpj ? (
+                            <div className="font-mono text-[10px] text-muted-foreground">
+                              {formatCnpj(place.cnpj)}
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-muted-foreground">
+                              CNPJ não disponível
+                            </div>
+                          )}
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            <Badge variant="outline">
+                              {place.discoverySource ?? "Google Places"}
+                            </Badge>
+                            {place.registrySource ? (
+                              <Badge variant="secondary">
+                                {place.registrySource}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          {place.fieldSources ? (
+                            <div className="mt-1 text-[9px] text-muted-foreground">
+                              Nome: {place.fieldSources.company} · Endereço:{" "}
+                              {place.fieldSources.address} · Telefone:{" "}
+                              {place.fieldSources.phone}
+                              {place.cnpj ? (
+                                <>
+                                  {" "}· CNPJ:{" "}
+                                  {place.fieldSources.cnpj ??
+                                    place.registrySource ??
+                                    place.discoverySource}
+                                </>
+                              ) : null}
+                              {place.qsa?.length ? (
+                                <>
+                                  {" "}· QSA:{" "}
+                                  {place.fieldSources.qsa ??
+                                    place.registrySource}
+                                </>
+                              ) : null}
+                              {place.cnaePrincipal ? (
+                                <>
+                                  {" "}· CNAE:{" "}
+                                  {place.fieldSources.cnae ??
+                                    place.registrySource ??
+                                    "não confirmado"}
+                                </>
+                              ) : null}
+                              {place.email ? (
+                                <>
+                                  {" "}· E-mail:{" "}
+                                  {place.fieldSources.email ??
+                                    place.discoverySource}
+                                </>
+                              ) : null}
+                              {place.website ? (
+                                <>
+                                  {" "}· Site:{" "}
+                                  {place.fieldSources.website ??
+                                    place.discoverySource}
+                                </>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </td>
                         <td className="py-2.5 pr-4">
                           <Badge variant="outline">{place.category}</Badge>
@@ -272,7 +365,9 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
                         <td className="py-2.5 pr-4">
                           <span className="inline-flex items-center gap-1 font-medium">
                             <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
-                            {place.rating.toFixed(1)} ({place.reviewsCount})
+                            {place.rating > 0
+                              ? `${place.rating.toFixed(1)} (${place.reviewsCount})`
+                              : "Não disponível"}
                           </span>
                         </td>
                         <td className="max-w-[240px] truncate py-2.5 pr-4 text-muted-foreground">
@@ -280,7 +375,9 @@ export function GoogleMapsCaptureTab({ onImportComplete }: TabCallbackProps) {
                         </td>
                         <td className="py-2.5">
                           <div className="flex items-center gap-2">
-                            <span className="font-mono">{place.phone}</span>
+                            <span className="font-mono">
+                              {place.phone || "Não informado"}
+                            </span>
                             {phoneCheck.valid ? (
                               <Badge variant="success">Celular</Badge>
                             ) : (

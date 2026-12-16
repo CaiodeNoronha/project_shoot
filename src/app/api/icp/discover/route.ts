@@ -9,6 +9,7 @@ const discoverSchema = z.object({
   antiDuplicate: z.boolean().default(true),
   city: z.string().max(100).optional(),
   uf: z.string().max(2).optional(),
+  region: z.enum(["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"]).optional(),
 });
 
 export async function POST(request: Request) {
@@ -23,20 +24,19 @@ export async function POST(request: Request) {
       );
     }
 
-    const { city, uf, ...filters } = parsed.data;
-    const result = await discoverIcpCompatibleLeads(filters, { city, uf });
+    const { city, uf, region, ...filters } = parsed.data;
+    const result = await discoverIcpCompatibleLeads(filters, { city, uf, region });
     return NextResponse.json(result);
   } catch (error) {
     const message =
       error instanceof Error
         ? error.message
         : "Erro ao descobrir empresas compatíveis com seu ICP.";
-    const status = message.includes("CNPJ_WS_API_TOKEN") ||
-      message.includes("plano Premium")
-      ? 503
-      : message.includes("HTTP 429")
-        ? 429
-        : 400;
+    const status =
+      message.includes("Informe primeiro") ||
+      message.includes("não tem CNAEs-alvo")
+        ? 400
+        : 502;
     return NextResponse.json({ error: message }, { status });
   }
 }

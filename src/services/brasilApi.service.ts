@@ -44,6 +44,38 @@ interface BrasilApiCnpjResponse {
   qsa?: BrasilApiQsaItem[];
 }
 
+interface OpenCnpjResponse {
+  success?: boolean;
+  message?: string | null;
+  data?: {
+    cnpj?: string;
+    razaoSocial?: string;
+    nomeFantasia?: string | null;
+    cnaeCodigo?: string | number;
+    cnaePrincipal?: string;
+    cnaes?: Array<{ cnae?: string | number; descricao?: string }>;
+    dataInicioAtividades?: string | null;
+    porte?: string | null;
+    capitalSocial?: number | null;
+    situacaoCadastral?: string | null;
+    telefone?: string | null;
+    email?: string | null;
+    logradouro?: string | null;
+    numero?: string | null;
+    complemento?: string | null;
+    bairro?: string | null;
+    municipio?: string | null;
+    uf?: string | null;
+    cep?: string | null;
+    socios?: Array<{
+      nomeSocio?: string;
+      descricao?: string;
+      faixaEtaria?: string | null;
+      dataEntradaSociedade?: string | null;
+    }>;
+  };
+}
+
 export interface EnrichedCnpjResult {
   cnpj: string;
   razaoSocial: string;
@@ -63,7 +95,7 @@ export interface EnrichedCnpjResult {
   email: string | null;
   primaryContactName: string;
   mobileValidation: PhoneSanitizationResult;
-  provider: "BrasilAPI" | "MinhaReceita";
+  provider: "BrasilAPI" | "MinhaReceita" | "OpenCNPJ";
 }
 
 function buildFullAddress(data: BrasilApiCnpjResponse): string {
@@ -95,8 +127,18 @@ function formatCnaeCode(raw: number | string | undefined): string {
   return digits;
 }
 
+function normalizeRegistryDate(value: string | null | undefined): string | null {
+  const date = value?.trim();
+  if (!date) return null;
+  const brazilianDate = date.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (brazilianDate) {
+    return `${brazilianDate[3]}-${brazilianDate[2]}-${brazilianDate[1]}`;
+  }
+  return date;
+}
+
 /**
- * Consulta real à API pública da BrasilAPI (`/api/cnpj/v1/{cnpj}`).
+ * Consulta fontes cadastrais abertas por CNPJ conhecido.
  */
 export async function lookupCnpjFromBrasilApi(
   rawCnpj: string
@@ -116,6 +158,10 @@ export async function lookupCnpjFromBrasilApi(
     {
       name: "MinhaReceita" as const,
       url: `https://minhareceita.org/${cnpj}`,
+    },
+    {
+      name: "OpenCNPJ" as const,
+      url: `https://kitana.opencnpj.com/cnpj/${cnpj}`,
     },
   ];
 
@@ -139,7 +185,55 @@ export async function lookupCnpjFromBrasilApi(
         continue;
       }
 
-      payload = (await response.json()) as BrasilApiCnpjResponse;
+      if (candidate.name === "OpenCNPJ") {
+        const openPayload = (await response.json()) as OpenCnpjResponse;
+        const openData = openPayload.data;
+        if (!openPayload.success || !openData?.razaoSocial) {
+          providerErrors.push(
+            `OpenCNPJ: ${openPayload.message || "resposta sem dados cadastrais"}`
+          );
+          continue;
+        }
+        const activities = openData.cnaes ?? [];
+        const primaryActivity = activities[0];
+        payload = {
+          cnpj: openData.cnpj ?? cnpj,
+          razao_social: openData.razaoSocial,
+          nome_fantasia: openData.nomeFantasia,
+          cnae_fiscal: openData.cnaeCodigo ?? primaryActivity?.cnae,
+          cnae_fiscal_descricao:
+            openData.cnaePrincipal ?? primaryActivity?.descricao,
+          cnaes_secundarios: activities.slice(1).map((activity) => ({
+            codigo: activity.cnae,
+            descricao: activity.descricao,
+          })),
+          data_inicio_atividade: normalizeRegistryDate(
+            openData.dataInicioAtividades
+          ),
+          porte: openData.porte,
+          capital_social: openData.capitalSocial,
+          descricao_situacao_cadastral: openData.situacaoCadastral,
+          descricao_tipo_de_logradouro: null,
+          logradouro: openData.logradouro,
+          numero: openData.numero,
+          complemento: openData.complemento,
+          bairro: openData.bairro,
+          municipio: openData.municipio,
+          uf: openData.uf,
+          cep: openData.cep,
+          ddd_telefone_1: openData.telefone,
+          email: openData.email,
+          qsa: (openData.socios ?? []).map((partner) => ({
+            nome_socio: partner.nomeSocio,
+            qualificacao_socio: partner.descricao,
+            faixa_etaria: partner.faixaEtaria ?? undefined,
+            data_entrada_sociedade:
+              partner.dataEntradaSociedade ?? undefined,
+          })),
+        };
+      } else {
+        payload = (await response.json()) as BrasilApiCnpjResponse;
+      }
       provider = candidate.name;
       break;
     } catch (error) {
