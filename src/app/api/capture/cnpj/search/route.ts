@@ -6,6 +6,8 @@ import {
 } from "@/services/icpIntelligence.service";
 import { searchCnpjByFilters } from "@/services/leadCapture.service";
 
+export const maxDuration = 45;
+
 const cnpjSearchSchema = z.object({
   cnae: z.string().optional(),
   openingPeriod: z
@@ -16,7 +18,16 @@ const cnpjSearchSchema = z.object({
   endDate: z.string().optional(),
   uf: z.string().max(2).optional().default(""),
   city: z.string().optional(),
-  region: z.enum(["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"]).optional(),
+  region: z
+    .enum([
+      "Brasil todo",
+      "Norte",
+      "Nordeste",
+      "Centro-Oeste",
+      "Sudeste",
+      "Sul",
+    ])
+    .optional(),
   porte: z.enum(["ALL", "MEI", "ME", "EPP", "DEMAIS"]).optional().default("ALL"),
 });
 

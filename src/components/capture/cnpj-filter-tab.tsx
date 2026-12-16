@@ -45,7 +45,7 @@ export function CnpjFilterTab({
   const [endDate, setEndDate] = React.useState("");
   const [uf, setUf] = React.useState("");
   const [city, setCity] = React.useState("");
-  const [region, setRegion] = React.useState("");
+  const [region, setRegion] = React.useState("Brasil todo");
   const [porte, setPorte] = React.useState<"ALL" | "MEI" | "ME" | "EPP" | "DEMAIS">(
     "ALL"
   );
@@ -262,11 +262,17 @@ export function CnpjFilterTab({
                 id="filter-region"
                 value={region}
                 onChange={(e) => {
-                  setRegion(e.target.value);
-                  if (e.target.value) setUf("");
+                  const selectedRegion = e.target.value;
+                  setRegion(selectedRegion);
+                  if (selectedRegion === "Brasil todo") {
+                    setUf("");
+                    setCity("");
+                  } else if (selectedRegion) {
+                    setUf("");
+                  }
                 }}
               >
-                <option value="">Brasil todo / todas as regiões</option>
+                <option value="Brasil todo">Brasil todo / todas as regiões</option>
                 {BRAZIL_REGIONS.map((item) => (
                   <option key={item} value={item}>
                     {item}
@@ -282,7 +288,7 @@ export function CnpjFilterTab({
                 value={uf}
                 onChange={(e) => {
                   setUf(e.target.value);
-                  if (e.target.value) setRegion("");
+                  if (e.target.value) setRegion("Brasil todo");
                 }}
               >
                 <option value="">Todos os estados</option>

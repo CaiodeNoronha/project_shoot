@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { discoverIcpCompatibleLeads } from "@/services/icpDiscovery.service";
 
+export const maxDuration = 45;
+
 const discoverSchema = z.object({
   porte: z.enum(["ALL", "MEI", "ME", "EPP", "DEMAIS"]).default("ALL"),
   moment: z.enum(["ALL", "RECENT_90D", "CONSOLIDATED_1Y"]).default("ALL"),
@@ -9,7 +11,16 @@ const discoverSchema = z.object({
   antiDuplicate: z.boolean().default(true),
   city: z.string().max(100).optional(),
   uf: z.string().max(2).optional(),
-  region: z.enum(["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"]).optional(),
+  region: z
+    .enum([
+      "Brasil todo",
+      "Norte",
+      "Nordeste",
+      "Centro-Oeste",
+      "Sudeste",
+      "Sul",
+    ])
+    .optional(),
 });
 
 export async function POST(request: Request) {

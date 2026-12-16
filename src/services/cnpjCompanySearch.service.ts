@@ -7,7 +7,15 @@ import { lookupCnpjFromBrasilApi } from "@/services/brasilApi.service";
 import type { QsaPartner } from "@/types/domain";
 
 const GOOGLE_PLACES_URL = "https://places.googleapis.com/v1/places:searchText";
-const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
+const OVERPASS_ENDPOINTS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+];
+const OVERPASS_USER_AGENT =
+  "EvoluaProspect/0.1.0 (+https://project-shoot-gamma.vercel.app)";
+const OVERPASS_ACCEPT =
+  "application/json, application/osm3s+xml;q=0.9,*/*;q=0.8";
 const MAX_COMPANIES_PER_SEARCH = 80;
 const MAX_SEARCH_TERMS = 7;
 
@@ -162,6 +170,18 @@ function normalizeText(value: string): string {
     .toLocaleLowerCase("pt-BR");
 }
 
+function isBrazilWideRegion(region?: string | null): boolean {
+  const normalized = normalizeText(region ?? "")
+    .replace(/[\s/]+/g, "-")
+    .trim();
+  return (
+    !normalized ||
+    normalized === "brasil-todo" ||
+    normalized === "todas-as-regioes" ||
+    normalized === "todos-os-estados"
+  );
+}
+
 function getLocationLabel(params: SearchCnpjCompaniesParams): string {
   const city = params.city?.trim();
   const uf = params.uf?.trim().toUpperCase();
@@ -169,7 +189,9 @@ function getLocationLabel(params: SearchCnpjCompaniesParams): string {
   if (city && uf) return `${city}, ${uf}, Brasil`;
   if (city) return `${city}, Brasil`;
   if (uf) return `${UF_NAMES[uf] ?? uf}, Brasil`;
-  if (region) return `Região ${region}, Brasil`;
+  if (region && !isBrazilWideRegion(region)) {
+    return `Região ${region}, Brasil`;
+  }
   return "Brasil";
 }
 
@@ -336,7 +358,7 @@ function buildOverpassArea(params: SearchCnpjCompaniesParams): string {
   const uf = params.uf?.trim().toUpperCase();
   const city = params.city?.trim();
   const region = normalizeText(params.region ?? "").replace(/\s+/g, "-");
-  const regionUfs = REGION_UFS[region];
+  const regionUfs = isBrazilWideRegion(region) ? undefined : REGION_UFS[region];
   const cityName = city?.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
   if (cityName && uf && UF_NAMES[uf]) {
@@ -486,31 +508,82 @@ async function searchOpenStreetMap(
   params: SearchCnpjCompaniesParams,
   limit: number
 ): Promise<DiscoveryResult> {
-  const response = await fetch(OVERPASS_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-      Accept: "application/json",
-    },
-    body: new URLSearchParams({
-      data: buildOverpassQuery(params, limit),
-    }).toString(),
-    cache: "no-store",
-    signal: AbortSignal.timeout(9000),
-  });
+  const requestBody = new URLSearchParams({
+    data: buildOverpassQuery(params, limit),
+  }).toString();
+  const mirrorErrors: string[] = [];
+  let payload: OverpassResponse | undefined;
+  let usedEndpoint: string | undefined;
+  let partialPayload: OverpassResponse | undefined;
+  let partialEndpoint: string | undefined;
 
-  const body = await response.text();
-  let payload: OverpassResponse;
-  try {
-    payload = JSON.parse(body) as OverpassResponse;
-  } catch {
-    throw new Error(
-      `OpenStreetMap/Overpass retornou uma resposta inválida (HTTP ${response.status}).`
-    );
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          Accept: OVERPASS_ACCEPT,
+          "User-Agent": OVERPASS_USER_AGENT,
+        },
+        body: requestBody,
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+      const body = await response.text();
+      let parsed: OverpassResponse | undefined;
+      try {
+        const json: unknown = JSON.parse(body);
+        if (
+          typeof json === "object" &&
+          json !== null &&
+          "elements" in json &&
+          Array.isArray(json.elements)
+        ) {
+          parsed = json as OverpassResponse;
+        }
+      } catch {
+        parsed = undefined;
+      }
+
+      if (response.ok && parsed) {
+        if (!parsed.remark) {
+          payload = parsed;
+          usedEndpoint = endpoint;
+          break;
+        }
+        mirrorErrors.push(
+          `${new URL(endpoint).hostname}: ${parsed.remark}`
+        );
+        if (parsed.elements && parsed.elements.length > 0 && !partialPayload) {
+          partialPayload = parsed;
+          partialEndpoint = endpoint;
+        }
+        continue;
+      }
+
+      const mirror = new URL(endpoint).hostname;
+      const reason = !response.ok
+        ? `HTTP ${response.status}`
+        : "resposta não-JSON ou formato inválido";
+      mirrorErrors.push(`${mirror}: ${reason}`);
+    } catch (error) {
+      mirrorErrors.push(
+        `${new URL(endpoint).hostname}: ${
+          error instanceof Error ? error.message : "falha na requisição"
+        }`
+      );
+    }
   }
-  if (!response.ok) {
+
+  if (!payload && partialPayload && partialEndpoint) {
+    payload = partialPayload;
+    usedEndpoint = partialEndpoint;
+  }
+
+  if (!payload || !usedEndpoint) {
     throw new Error(
-      `OpenStreetMap/Overpass respondeu HTTP ${response.status}${payload.remark ? `: ${payload.remark}` : ""}.`
+      `Nenhum mirror público do OpenStreetMap/Overpass respondeu com JSON válido. Tentativas: ${mirrorErrors.join("; ")}.`
     );
   }
 
@@ -524,7 +597,10 @@ async function searchOpenStreetMap(
   return {
     results: results.slice(0, limit),
     notices: [
-      "Descoberta via OpenStreetMap/Overpass, sem chave de API. Cobertura depende do mapeamento comunitário; telefones, CNPJs e QSA podem estar ausentes.",
+      `Descoberta via OpenStreetMap/Overpass (${new URL(usedEndpoint).hostname}), sem chave de API. Cobertura depende do mapeamento comunitário; telefones, CNPJs e QSA podem estar ausentes.`,
+      ...(mirrorErrors.length > 0
+        ? [`Houve falha em mirrors anteriores; fallback automático concluído: ${mirrorErrors.join("; ")}.`]
+        : []),
       "A busca nacional retorna uma amostra limitada de estabelecimentos mapeados; não representa um cadastro exaustivo de empresas.",
       ...(params.city
         ? ["A consulta OpenStreetMap usa os limites administrativos mapeados; a cobertura pode variar conforme o município."]
@@ -698,6 +774,10 @@ export async function searchCnpjCompanies(
     errors,
     totalAvailable: discovery.totalAvailable,
     hasMore: discovery.hasMore,
-    cityApplied: Boolean(params.city || params.uf || params.region),
+    cityApplied: Boolean(
+      params.city ||
+        params.uf ||
+        (params.region && !isBrazilWideRegion(params.region))
+    ),
   };
 }

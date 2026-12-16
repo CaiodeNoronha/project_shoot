@@ -43,8 +43,10 @@ O build de produção gera o Prisma Client antes de compilar o Next.js (`prisma 
 
 A busca automática cobre o Brasil por padrão e permite filtrar por cidade, UF
 ou região. Quando `GOOGLE_PLACES_API_KEY` está configurada, usa Google Places;
-sem ela, usa OpenStreetMap/Overpass sem exigir token. O Google Places pode
-exigir faturamento habilitado e cobrar pelo uso. As fontes de descoberta
+sem ela, usa OpenStreetMap/Overpass sem exigir token. A consulta Overpass
+envia `Accept` e `User-Agent` identificável e tenta automaticamente mirrors
+públicos alternativos quando há erro HTTP ou resposta inválida. O Google Places
+pode exigir faturamento habilitado e cobrar pelo uso. As fontes de descoberta
 retornam amostras limitadas e não garantem CNPJ ou QSA.
 
 Quando a fonte de descoberta disponibiliza um CNPJ, os dados cadastrais são

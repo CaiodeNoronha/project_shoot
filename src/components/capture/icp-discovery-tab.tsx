@@ -84,7 +84,7 @@ export function IcpDiscoveryTab({
   const [antiDuplicate, setAntiDuplicate] = React.useState(true);
   const [city, setCity] = React.useState("");
   const [uf, setUf] = React.useState("");
-  const [region, setRegion] = React.useState("");
+  const [region, setRegion] = React.useState("Brasil todo");
 
   const [loading, setLoading] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
@@ -330,7 +330,7 @@ export function IcpDiscoveryTab({
                   value={uf}
                   onChange={(e) => {
                     setUf(e.target.value.toUpperCase());
-                    if (e.target.value) setRegion("");
+                    if (e.target.value) setRegion("Brasil todo");
                   }}
                   placeholder="SP"
                 />
@@ -342,11 +342,17 @@ export function IcpDiscoveryTab({
                   id="icp-region"
                   value={region}
                   onChange={(e) => {
-                    setRegion(e.target.value);
-                    if (e.target.value) setUf("");
+                    const selectedRegion = e.target.value;
+                    setRegion(selectedRegion);
+                    if (selectedRegion === "Brasil todo") {
+                      setUf("");
+                      setCity("");
+                    } else if (selectedRegion) {
+                      setUf("");
+                    }
                   }}
                 >
-                  <option value="">Brasil todo</option>
+                  <option value="Brasil todo">Brasil todo</option>
                   {["Norte", "Nordeste", "Centro-Oeste", "Sudeste", "Sul"].map(
                     (item) => (
                       <option key={item} value={item}>
