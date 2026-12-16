@@ -157,7 +157,10 @@ export function CaptureWorkspace({
         </TabsContent>
 
         <TabsContent value="cnpj-filter">
-          <CnpjFilterTab onImportComplete={handleImportComplete} />
+          <CnpjFilterTab
+            initialProfile={initialBusinessProfile}
+            onImportComplete={handleImportComplete}
+          />
         </TabsContent>
 
         <TabsContent value="google-maps">

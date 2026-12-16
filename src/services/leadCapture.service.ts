@@ -2,13 +2,12 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
   normalizeBrazilianContactPhone,
-  extractCnpjsFromBatch,
   sanitizeAndValidateMobile,
   type PhoneSanitizationResult,
 } from "@/lib/leadSanitizer";
 import { sanitizeCnpj } from "@/lib/utils";
 import type { CnaeItem, LeadSource, QsaPartner } from "@/types/domain";
-import { lookupCnpjFromBrasilApi } from "@/services/brasilApi.service";
+import { searchCnpjCompanies } from "@/services/cnpjCompanySearch.service";
 
 export interface CaptureLeadCnpjInput {
   cnpj: string;
@@ -297,7 +296,9 @@ export async function saveCapturedLeads(
 // =============================================================================
 
 export interface CnpjFilterParams {
-  cnpjsText: string;
+  targetCnaes?: Array<{ codigo: string; descricao: string }>;
+  defaultCity?: string | null;
+  defaultUf?: string | null;
   cnae?: string;
   openingPeriod?: "all" | "7d" | "15d" | "30d" | "custom";
   startDate?: string;
@@ -321,132 +322,102 @@ export interface CnpjFilterCandidate {
   email: string;
   socioPrincipal: string;
   qsa: QsaPartner[];
+  cidade: string;
+  uf: string;
 }
 
 /**
- * Consulta uma lista de CNPJs em APIs públicas e filtra os dados cadastrais retornados.
+ * Descobre empresas por CNAE e localidade e enriquece os resultados pelo CNPJ.ws.
  */
 export async function searchCnpjByFilters(params: CnpjFilterParams): Promise<{
   mode: "live";
   notice: string;
+  notices: string[];
   results: CnpjFilterCandidate[];
-  invalidEntries: string[];
   errors: Array<{ cnpj: string; message: string }>;
   totalRequested: number;
   processedCount: number;
-  truncatedCount: number;
+  hasMore: boolean;
 }> {
-  const { validCnpjs, invalidEntries } = extractCnpjsFromBatch(
-    params.cnpjsText
-  );
-  const requestedCnpjs = validCnpjs.slice(0, 20);
-  const errors: Array<{ cnpj: string; message: string }> = [];
-  const results: CnpjFilterCandidate[] = [];
   const cnaeQuery = params.cnae?.trim() ?? "";
   const cnaeQueryDigits = cnaeQuery.replace(/\D/g, "");
-  const cityQuery = params.city?.trim().toLocaleLowerCase("pt-BR") ?? "";
-  const ufQuery = params.uf?.trim().toUpperCase() ?? "";
-  const openingCutoff = new Date();
+  const matchedTarget = params.targetCnaes?.filter((target) =>
+    cnaeQuery
+      ? cnaeQueryDigits
+        ? target.codigo.replace(/\D/g, "").startsWith(cnaeQueryDigits)
+        : target.descricao.toLocaleLowerCase("pt-BR").includes(
+            cnaeQuery.toLocaleLowerCase("pt-BR")
+          )
+      : true
+  );
+  const cnaes =
+    cnaeQueryDigits.length >= 4
+      ? [cnaeQueryDigits]
+      : (matchedTarget ?? []).map((target) => target.codigo);
+  if (cnaes.length === 0) {
+    throw new Error(
+      "Cadastre o CNPJ da empresa para carregar os CNAEs do ICP ou informe um código CNAE válido."
+    );
+  }
 
-  if (params.openingPeriod === "7d") openingCutoff.setDate(openingCutoff.getDate() - 7);
-  if (params.openingPeriod === "15d") openingCutoff.setDate(openingCutoff.getDate() - 15);
-  if (params.openingPeriod === "30d") openingCutoff.setDate(openingCutoff.getDate() - 30);
-
-  for (const cnpj of requestedCnpjs) {
-    try {
-      const company = await lookupCnpjFromBrasilApi(cnpj);
-      const allCnaes = [
-        { codigo: company.cnaeCodigo, descricao: company.cnaePrincipal },
-        ...company.cnaesSecundarios,
-      ];
-      const cnaeMatches = !cnaeQuery
-        ? true
-        : cnaeQueryDigits
-          ? allCnaes.some((cnae) =>
-              cnae.codigo.replace(/\D/g, "").startsWith(cnaeQueryDigits)
-            )
-          : allCnaes.some((cnae) =>
-              `${cnae.codigo} ${cnae.descricao}`
-                .toLocaleLowerCase("pt-BR")
-                .includes(cnaeQuery.toLocaleLowerCase("pt-BR"))
-            );
-      if (!cnaeMatches) continue;
-
-      const address = company.enderecoCompleto.toLocaleLowerCase("pt-BR");
-      if (
-        ufQuery &&
-        company.uf?.toUpperCase() !== ufQuery
-      ) {
-        continue;
-      }
-      if (cityQuery && !address.includes(cityQuery)) continue;
-
-      const normalizedPorte = normalizeCompanyPorte(company.porte);
-      if (
-        params.porte &&
-        params.porte !== "ALL" &&
-        normalizedPorte !== params.porte
-      ) {
-        continue;
-      }
-
-      const openedAt = company.dataAbertura
-        ? new Date(company.dataAbertura)
-        : null;
-      if (params.openingPeriod === "custom") {
-        if (
-          !openedAt ||
-          (params.startDate && openedAt < new Date(params.startDate)) ||
-          (params.endDate &&
-            openedAt > new Date(`${params.endDate}T23:59:59.999`))
-        ) {
-          continue;
-        }
-      } else if (
-        params.openingPeriod &&
-        params.openingPeriod !== "all" &&
-        (!openedAt || openedAt < openingCutoff)
-      ) {
-        continue;
-      }
-
-      const companyPhone =
-        company.mobileValidation.normalized ?? company.rawPhones[0] ?? "";
-      const normalizedPhone = normalizeBrazilianContactPhone(companyPhone);
-      results.push({
-        cnpj: company.cnpj,
-        razaoSocial: company.razaoSocial,
-        nomeFantasia: company.nomeFantasia || company.razaoSocial,
-        cnaePrincipal: company.cnaePrincipal,
-        dataAbertura: company.dataAbertura ?? "",
-        porte: normalizedPorte,
-        capitalSocial: company.capitalSocial,
-        situacaoCadastral: company.situacaoCadastral ?? "Não informado",
-        enderecoCompleto: company.enderecoCompleto,
-        phone: normalizedPhone.formatted ?? companyPhone,
-        email: company.email ?? "",
-        socioPrincipal: company.primaryContactName,
-        qsa: company.qsa,
-      });
-    } catch (error) {
-      errors.push({
-        cnpj,
-        message:
-          error instanceof Error ? error.message : "Falha na consulta pública",
-      });
+  const openingFrom =
+    params.openingPeriod === "custom"
+      ? params.startDate
+      : params.openingPeriod && params.openingPeriod !== "all"
+        ? (() => {
+            const date = new Date();
+            const days = Number.parseInt(params.openingPeriod.slice(0, -1), 10);
+            date.setDate(date.getDate() - days);
+            return date.toISOString().slice(0, 10);
+          })()
+        : undefined;
+  const search = await searchCnpjCompanies({
+    cnaes,
+    city: params.city || params.defaultCity,
+    uf: params.uf || params.defaultUf,
+    limit: 40,
+    openingFrom,
+    openingTo: params.openingPeriod === "custom" ? params.endDate : undefined,
+  });
+  const results: CnpjFilterCandidate[] = [];
+  for (const company of search.results) {
+    const normalizedPorte = normalizeCompanyPorte(company.porte);
+    if (
+      params.porte &&
+      params.porte !== "ALL" &&
+      normalizedPorte !== params.porte
+    ) {
+      continue;
     }
+
+    results.push({
+      cnpj: company.cnpj,
+      razaoSocial: company.razaoSocial,
+      nomeFantasia: company.nomeFantasia,
+      cnaePrincipal: company.cnaePrincipal,
+      dataAbertura: company.dataAbertura,
+      porte: normalizedPorte,
+      capitalSocial: company.capitalSocial,
+      situacaoCadastral: company.situacaoCadastral,
+      enderecoCompleto: company.enderecoCompleto,
+      phone: company.phone,
+      email: company.email,
+      socioPrincipal: company.socioPrincipal,
+      qsa: company.qsa,
+      cidade: company.cidade,
+      uf: company.uf,
+    });
   }
 
   return {
     mode: "live",
-    notice:
-      "Dados consultados em tempo real na BrasilAPI ou, em caso de falha, na MinhaReceita. Informe CNPJs para consultar; as APIs públicas não oferecem busca global por CNAE.",
+    notice: "Consulta automática por CNAE e localização concluída pelo CNPJ.ws.",
+    notices: search.notices,
     results,
-    invalidEntries,
-    errors,
-    totalRequested: validCnpjs.length,
-    processedCount: requestedCnpjs.length,
-    truncatedCount: Math.max(0, validCnpjs.length - requestedCnpjs.length),
+    errors: search.errors,
+    totalRequested: search.totalAvailable,
+    processedCount: search.results.length,
+    hasMore: search.hasMore,
   };
 }
 

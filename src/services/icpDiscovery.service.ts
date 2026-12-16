@@ -1,37 +1,31 @@
 import { prisma } from "@/lib/prisma";
-import {
-  extractCnpjsFromBatch,
-  normalizeBrazilianContactPhone,
-} from "@/lib/leadSanitizer";
+import { normalizeBrazilianContactPhone } from "@/lib/leadSanitizer";
 import { sanitizeCnpj } from "@/lib/utils";
-import {
-  lookupCnpjFromBrasilApi,
-  type EnrichedCnpjResult,
-} from "@/services/brasilApi.service";
+import { searchCnpjCompanies } from "@/services/cnpjCompanySearch.service";
 import {
   extractManagingPartnerFirstName,
   getActiveBusinessProfile,
+  NORONHA_DEFAULT_ICP_TARGETS,
   type IcpDiscoveredCompany,
   type IcpDiscoveryFilters,
   type IcpDiscoveryResponse,
 } from "@/services/icpIntelligence.service";
 
 const NORONHA_CNAE_DIGITS = "2823200";
-const MAX_CNPJS_PER_REQUEST = 20;
 
 function normalizeCnaeDigits(cnae: string | null | undefined): string {
   return (cnae ?? "").replace(/\D/g, "").slice(0, 7);
 }
 
-function mapPorte(rawPorte: string | null): IcpDiscoveredCompany["porte"] {
-  const porte = (rawPorte ?? "").toUpperCase();
+function mapPorte(rawPorte: string): IcpDiscoveredCompany["porte"] {
+  const porte = rawPorte.toUpperCase();
   if (porte.includes("MEI")) return "MEI";
   if (porte.includes("EPP") || porte.includes("PEQUENO")) return "EPP";
-  if (porte.includes("ME") || porte.includes("MICRO")) return "ME";
+  if (porte.includes("MICRO")) return "ME";
   return "DEMAIS";
 }
 
-function calculateAgeDays(openingDate: string | null): number | null {
+function calculateAgeDays(openingDate: string): number | null {
   if (!openingDate) return null;
   const timestamp = Date.parse(openingDate);
   if (!Number.isFinite(timestamp)) return null;
@@ -40,18 +34,41 @@ function calculateAgeDays(openingDate: string | null): number | null {
 
 export async function discoverIcpCompatibleLeads(
   filters: IcpDiscoveryFilters,
-  cnpjsText: string
+  location: { city?: string; uf?: string }
 ): Promise<IcpDiscoveryResponse> {
   const profile = await getActiveBusinessProfile();
   if (!profile) {
     throw new Error(
-      "Configure primeiro o seu CNPJ na seção 'Meu CNPJ & Inteligência de ICP' em Agente de IA."
+      "Informe primeiro o CNPJ da Noronha Refrigeração na seção 'Meu CNPJ & Inteligência de ICP' em Agente de IA."
     );
   }
 
-  const { validCnpjs, invalidEntries } = extractCnpjsFromBatch(cnpjsText);
-  const cnpjs = validCnpjs.slice(0, MAX_CNPJS_PER_REQUEST);
-  const truncatedCount = Math.max(0, validCnpjs.length - cnpjs.length);
+  const isNoronhaProfile =
+    normalizeCnaeDigits(profile.cnaeCodigo) === NORONHA_CNAE_DIGITS;
+  const targets = [
+    ...profile.icpTargetCnaes,
+    ...(isNoronhaProfile ? NORONHA_DEFAULT_ICP_TARGETS : []),
+  ].filter(
+    (target, index, all) =>
+      all.findIndex(
+        (candidate) =>
+          normalizeCnaeDigits(candidate.codigo) ===
+          normalizeCnaeDigits(target.codigo)
+      ) === index
+  );
+  const cnaes = targets.map((target) => target.codigo);
+  if (cnaes.length === 0) {
+    throw new Error(
+      "O perfil da empresa não tem CNAEs-alvo configurados para a busca automática."
+    );
+  }
+
+  const search = await searchCnpjCompanies({
+    cnaes,
+    city: location.city || profile.cidade,
+    uf: location.uf || profile.uf,
+    limit: 40,
+  });
   const [existingPhones, existingCnpjs] = await Promise.all([
     prisma.lead.findMany({ select: { phone: true } }),
     prisma.cnpjData.findMany({ select: { cnpj: true } }),
@@ -59,57 +76,37 @@ export async function discoverIcpCompatibleLeads(
   const phoneSet = new Set(existingPhones.map((lead) => lead.phone));
   const cnpjSet = new Set(existingCnpjs.map((company) => company.cnpj));
   const companies: IcpDiscoveredCompany[] = [];
-  const lookupErrors: Array<{ cnpj: string; message: string }> = [];
   let filteredCompetitorsCount = 0;
   let filteredDuplicatesCount = 0;
-  let processedCount = 0;
 
-  for (const cnpj of cnpjs) {
-    let company: EnrichedCnpjResult;
-    try {
-      company = await lookupCnpjFromBrasilApi(cnpj);
-      processedCount += 1;
-    } catch (error) {
-      lookupErrors.push({
-        cnpj,
-        message:
-          error instanceof Error ? error.message : "Falha na consulta pública.",
-      });
-      continue;
-    }
-
-    const companyCnaes = [
-      company.cnaeCodigo,
-      ...company.cnaesSecundarios.map((item) => item.codigo),
-    ];
-    const hasNoronhaCnae = companyCnaes.some(
-      (cnae) => normalizeCnaeDigits(cnae) === NORONHA_CNAE_DIGITS
-    );
-    const hasOwnCnae =
+  for (const candidate of search.results) {
+    const primaryCnae = normalizeCnaeDigits(candidate.cnaeCodigo);
+    const isNoronhaCompetitor = primaryCnae === NORONHA_CNAE_DIGITS;
+    const isProfileCompetitor =
       Boolean(profile.cnaeCodigo) &&
-      companyCnaes.some(
-        (cnae) =>
-          normalizeCnaeDigits(cnae) ===
-          normalizeCnaeDigits(profile.cnaeCodigo)
-      );
+      primaryCnae === normalizeCnaeDigits(profile.cnaeCodigo);
+    const isCompetitor = isNoronhaCompetitor || isProfileCompetitor;
 
-    if (hasNoronhaCnae || (filters.antiCompetitor && hasOwnCnae)) {
+    if (
+      isNoronhaCompetitor ||
+      (filters.antiCompetitor && isProfileCompetitor)
+    ) {
       filteredCompetitorsCount += 1;
       continue;
     }
 
-    const matchedTargetIndex = profile.icpTargetCnaes.findIndex((target) =>
-      companyCnaes.some(
+    const matchedTargetIndex = targets.findIndex((target) =>
+      [candidate.cnaeCodigo, ...candidate.cnaesSecundarios.map((item) => item.codigo)].some(
         (cnae) =>
           normalizeCnaeDigits(cnae) === normalizeCnaeDigits(target.codigo)
       )
     );
-    if (matchedTargetIndex < 0) continue;
+    const target = targets[Math.max(0, matchedTargetIndex)];
 
-    const porte = mapPorte(company.porte);
+    const porte = mapPorte(candidate.porte);
     if (filters.porte !== "ALL" && porte !== filters.porte) continue;
 
-    const ageDays = calculateAgeDays(company.dataAbertura);
+    const ageDays = calculateAgeDays(candidate.dataAbertura);
     if (
       (filters.moment === "RECENT_90D" &&
         (ageDays === null || ageDays > 90)) ||
@@ -119,74 +116,69 @@ export async function discoverIcpCompatibleLeads(
       continue;
     }
 
-    const phone = company.mobileValidation.valid
-      ? company.mobileValidation
-      : company.rawPhones
-          .map((rawPhone) => normalizeBrazilianContactPhone(rawPhone))
-          .find((result) => result.valid) ?? null;
+    const phone = normalizeBrazilianContactPhone(candidate.phone);
     const normalizedWhatsapp =
-      phone?.isMobile && phone.normalized ? phone.normalized : null;
+      phone.isMobile && phone.normalized ? phone.normalized : null;
     const isDuplicate =
-      cnpjSet.has(sanitizeCnpj(cnpj)) ||
-      Boolean(phone?.normalized && phoneSet.has(phone.normalized));
+      cnpjSet.has(sanitizeCnpj(candidate.cnpj)) ||
+      Boolean(phone.normalized && phoneSet.has(phone.normalized));
     if (filters.antiDuplicate && isDuplicate) {
       filteredDuplicatesCount += 1;
       continue;
     }
 
     const partnerInfo = extractManagingPartnerFirstName(
-      company.qsa,
-      company.primaryContactName
+      candidate.qsa,
+      candidate.socioPrincipal
     );
-    const nomeFantasia =
-      company.nomeFantasia || company.razaoSocial || `Empresa ${cnpj}`;
-    const target = profile.icpTargetCnaes[matchedTargetIndex];
-    const phoneStatus = normalizedWhatsapp
-      ? "MOBILE_FORMAT_VALIDATED"
-      : "LANDLINE_ACCOUNTANT";
-    const phoneStatusLabel = normalizedWhatsapp
-      ? "Celular cadastrado (WhatsApp não verificado)"
-      : phone?.formatted
-        ? "Telefone empresarial (não verificado como WhatsApp)"
-        : "Sem telefone cadastrado";
-    const personalizedOpener = profile.approachTrigger
-      .replace(/\{\{\s*nome\s*\}\}/gi, partnerInfo.firstName)
-      .replace(/\{\{\s*empresa\s*\}\}/gi, nomeFantasia);
     const fitScore = Math.max(
       70,
-      96 - matchedTargetIndex * 4 - (company.cnaeCodigo === target.codigo ? 0 : 5)
+      96 - Math.max(0, matchedTargetIndex) * 4
     );
+    const dateLabel =
+      ageDays === null
+        ? "Data não informada"
+        : ageDays <= 90
+          ? "Recém-aberta (< 90 dias)"
+          : "Consolidada (+1 ano)";
 
     companies.push({
-      cnpj,
-      razaoSocial: company.razaoSocial,
-      nomeFantasia,
-      cnaeCodigo: company.cnaeCodigo,
-      cnaePrincipal: company.cnaePrincipal,
+      cnpj: candidate.cnpj,
+      razaoSocial: candidate.razaoSocial,
+      nomeFantasia: candidate.nomeFantasia,
+      cnaeCodigo: candidate.cnaeCodigo,
+      cnaePrincipal: candidate.cnaePrincipal,
       porte,
-      dataAbertura: company.dataAbertura ?? "",
+      dataAbertura: candidate.dataAbertura,
       ageDays: ageDays ?? 0,
-      momentLabel:
-        ageDays === null
-          ? "Data não informada"
-          : ageDays <= 90
-            ? "Recém-aberta (< 90 dias)"
-            : "Consolidada (+1 ano)",
-      capitalSocial: company.capitalSocial ?? 0,
-      situacaoCadastral: company.situacaoCadastral ?? "Não informada",
-      enderecoCompleto: company.enderecoCompleto || "Endereço não informado",
-      email: company.email ?? "",
-      qsa: company.qsa,
+      momentLabel: dateLabel,
+      capitalSocial: candidate.capitalSocial ?? 0,
+      situacaoCadastral: candidate.situacaoCadastral,
+      enderecoCompleto: candidate.enderecoCompleto,
+      cidade: candidate.cidade,
+      uf: candidate.uf,
+      email: candidate.email,
+      qsa: candidate.qsa,
       managingPartnerFullName: partnerInfo.fullName,
       partnerFirstName: partnerInfo.firstName,
-      rawPhone: phone?.formatted ?? "",
+      rawPhone: phone.formatted ?? candidate.phone,
       normalizedWhatsapp,
-      phoneStatus,
-      phoneStatusLabel,
+      phoneStatus: normalizedWhatsapp
+        ? "MOBILE_FORMAT_VALIDATED"
+        : "LANDLINE_ACCOUNTANT",
+      phoneStatusLabel: normalizedWhatsapp
+        ? "Celular encontrado; WhatsApp não verificado"
+        : candidate.phone
+          ? "Telefone empresarial; não validado como WhatsApp"
+          : "Sem telefone cadastrado",
       fitScore,
-      fitJustification: `CNAE compatível com ${target.codigo} (${target.descricao}). ${target.motivo}`,
-      personalizedOpener,
-      isCompetitor: hasNoronhaCnae || hasOwnCnae,
+      fitJustification: target
+        ? `Encontrada pela atividade compatível com ${target.codigo} (${target.descricao}). ${target.motivo}`
+        : "Encontrada pela consulta automática de CNAEs-alvo do perfil.",
+      personalizedOpener: profile.approachTrigger
+        .replace(/\{\{\s*nome\s*\}\}/gi, partnerInfo.firstName)
+        .replace(/\{\{\s*empresa\s*\}\}/gi, candidate.nomeFantasia),
+      isCompetitor,
       isDuplicate,
     });
   }
@@ -194,17 +186,17 @@ export async function discoverIcpCompatibleLeads(
   companies.sort((a, b) => b.fitScore - a.fitScore);
 
   return {
-    profile,
+    profile: { ...profile, icpTargetCnaes: targets },
     companies,
+    lookupErrors: search.errors,
+    notices: search.notices,
+    totalAvailable: search.totalAvailable,
+    hasMore: search.hasMore,
     stats: {
-      totalEvaluated: cnpjs.length,
+      totalEvaluated: search.results.length,
       compatibleCount: companies.length,
       filteredCompetitorsCount,
       filteredDuplicatesCount,
     },
-    lookupErrors,
-    invalidEntries,
-    processedCount,
-    truncatedCount,
   };
 }

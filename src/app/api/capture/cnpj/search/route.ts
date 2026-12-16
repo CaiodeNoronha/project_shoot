@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import {
+  getActiveBusinessProfile,
+  NORONHA_DEFAULT_ICP_TARGETS,
+} from "@/services/icpIntelligence.service";
 import { searchCnpjByFilters } from "@/services/leadCapture.service";
 
 const cnpjSearchSchema = z.object({
-  cnpjsText: z.string().min(1).max(1000),
   cnae: z.string().optional(),
   openingPeriod: z
     .enum(["all", "7d", "15d", "30d", "custom"])
@@ -28,13 +31,33 @@ export async function POST(request: Request) {
       );
     }
 
-    const data = await searchCnpjByFilters(parsed.data);
+    const profile = await getActiveBusinessProfile();
+    const isNoronhaProfile =
+      profile?.cnaeCodigo.replace(/\D/g, "") === "2823200";
+    const targetCnaes = isNoronhaProfile
+      ? [...(profile?.icpTargetCnaes ?? []), ...NORONHA_DEFAULT_ICP_TARGETS]
+      : profile?.icpTargetCnaes;
+    const data = await searchCnpjByFilters({
+      ...parsed.data,
+      targetCnaes,
+      defaultCity: profile?.cidade,
+      defaultUf: profile?.uf,
+    });
     return NextResponse.json(data);
   } catch (error) {
     console.error("[CNPJ Search] Erro:", error);
+    const message =
+      error instanceof Error
+        ? error.message
+        : "Falha inesperada na busca automática de empresas.";
+    const status = message.includes("token CNPJ_WS_API_TOKEN")
+      ? 503
+      : message.includes("HTTP 429")
+        ? 429
+        : 502;
     return NextResponse.json(
-      { error: "Falha ao executar filtro avançado de CNPJs." },
-      { status: 500 }
+      { error: message },
+      { status }
     );
   }
 }

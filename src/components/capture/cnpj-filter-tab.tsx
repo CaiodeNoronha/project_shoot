@@ -3,6 +3,7 @@
 import * as React from "react";
 import { Building, Filter, Loader2, PlusCircle } from "lucide-react";
 import { formatCnpj, formatCurrencyBRL } from "@/lib/utils";
+import type { BusinessProfileDto } from "@/services/icpIntelligence.service";
 import type {
   CnpjFilterCandidate,
   ImportLeadsSummary,
@@ -20,28 +21,30 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 
 interface CnpjFilterTabProps {
+  initialProfile: BusinessProfileDto | null;
   onImportComplete: (summary: ImportLeadsSummary) => void;
 }
 
 const BRAZIL_UFS = [
-  "SP", "RJ", "MG", "PR", "SC", "RS", "DF", "GO", "BA", "PE", "CE", "ES", "MT", "MS", "PA", "AM",
+  "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
+  "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC",
+  "SP", "SE", "TO",
 ];
 
-export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
-  const [cnpjsText, setCnpjsText] = React.useState("");
-  const [cnae, setCnae] = React.useState(
-    "1096-1/00 - Fabricação de alimentos e pratos prontos"
-  );
+export function CnpjFilterTab({
+  initialProfile,
+  onImportComplete,
+}: CnpjFilterTabProps) {
+  const [cnae, setCnae] = React.useState("");
   const [openingPeriod, setOpeningPeriod] = React.useState<
     "all" | "7d" | "15d" | "30d" | "custom"
   >("all");
   const [startDate, setStartDate] = React.useState("");
   const [endDate, setEndDate] = React.useState("");
-  const [uf, setUf] = React.useState("");
-  const [city, setCity] = React.useState("");
+  const [uf, setUf] = React.useState(initialProfile?.uf ?? "");
+  const [city, setCity] = React.useState(initialProfile?.cidade ?? "");
   const [porte, setPorte] = React.useState<"ALL" | "MEI" | "ME" | "EPP" | "DEMAIS">(
     "ALL"
   );
@@ -49,11 +52,11 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
   const [loading, setLoading] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
-  const [invalidEntries, setInvalidEntries] = React.useState<string[]>([]);
+  const [notices, setNotices] = React.useState<string[]>([]);
   const [lookupErrors, setLookupErrors] = React.useState<
     Array<{ cnpj: string; message: string }>
   >([]);
-  const [truncatedCount, setTruncatedCount] = React.useState(0);
+  const [hasMore, setHasMore] = React.useState(false);
   const [results, setResults] = React.useState<CnpjFilterCandidate[]>([]);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
 
@@ -61,16 +64,15 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
     e.preventDefault();
     setLoading(true);
     setNotice(null);
-    setInvalidEntries([]);
+    setNotices([]);
     setLookupErrors([]);
-    setTruncatedCount(0);
+    setHasMore(false);
 
     try {
       const response = await fetch("/api/capture/cnpj/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          cnpjsText,
           cnae,
           openingPeriod,
           startDate: openingPeriod === "custom" ? startDate : undefined,
@@ -89,9 +91,9 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
       const list = (data.results ?? []) as CnpjFilterCandidate[];
       setResults(list);
       setNotice(data.notice || null);
-      setInvalidEntries(data.invalidEntries ?? []);
+      setNotices(data.notices ?? []);
       setLookupErrors(data.errors ?? []);
-      setTruncatedCount(data.truncatedCount ?? 0);
+      setHasMore(Boolean(data.hasMore));
       setSelected(new Set(list.map((item) => item.cnpj)));
     } catch (err) {
       setNotice(
@@ -153,35 +155,23 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Filter className="h-4 w-4 text-primary" />
-            Consulta pública de CNPJs com filtros
+            Busca automática de empresas por CNAE
           </CardTitle>
           <CardDescription>
-            Informe até 20 CNPJs para consultar dados reais na BrasilAPI ou
-            MinhaReceita. As APIs públicas consultam CNPJs conhecidos; elas não
-            fazem busca global de empresas por CNAE.
+            Encontre empresas automaticamente pelos CNAEs do ICP da Noronha e
+            pela cidade/UF cadastradas no perfil. A busca requer token CNPJ.ws
+            do plano Premium e retorna dados cadastrais e QSA quando disponíveis.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSearch} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <div className="space-y-1.5 sm:col-span-2 lg:col-span-3">
-              <Label htmlFor="filter-cnpjs">Lista de CNPJs</Label>
-              <Textarea
-                id="filter-cnpjs"
-                rows={4}
-                value={cnpjsText}
-                onChange={(e) => setCnpjsText(e.target.value)}
-                placeholder={"00.000.000/0001-91\n33.000.167/0001-01"}
-                className="font-mono text-xs"
-                required
-              />
-            </div>
             <div className="space-y-1.5 sm:col-span-2 lg:col-span-1">
               <Label htmlFor="filter-cnae">CNAE (Código ou Descrição)</Label>
               <Input
                 id="filter-cnae"
                 value={cnae}
                 onChange={(e) => setCnae(e.target.value)}
-                placeholder="Ex: 1096-1/00 ou supermercados"
+                placeholder="Opcional: CNAE ou descrição"
               />
             </div>
 
@@ -299,11 +289,12 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
               {notice}
             </p>
           ) : null}
-          {invalidEntries.length > 0 ? (
-            <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
-              CNPJs ignorados por formato ou dígitos inválidos:{" "}
-              {invalidEntries.join(", ")}
-            </p>
+          {notices.length > 0 ? (
+            <ul className="mt-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs">
+              {notices.map((item, index) => (
+                <li key={`${index}-${item}`}>{item}</li>
+              ))}
+            </ul>
           ) : null}
           {lookupErrors.length > 0 ? (
             <ul className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
@@ -314,10 +305,11 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
               ))}
             </ul>
           ) : null}
-          {truncatedCount > 0 ? (
+          {hasMore ? (
             <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
-              Foram consultados até 20 CNPJs; {truncatedCount} CNPJ(s) válido(s)
-              excedente(s) não foram processados.
+              O provedor informa mais resultados além dos carregados nesta
+              consulta. A busca apresenta até 40 empresas por vez para controlar
+              o tempo e o limite de requisições.
             </p>
           ) : null}
         </CardContent>
@@ -331,8 +323,8 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
                 Empresas Encontradas ({results.length})
               </CardTitle>
               <CardDescription>
-                Selecione os leads para salvar em &quot;Base Capturada&quot; com
-                enriquecimento de CNPJ.
+                Selecione empresas encontradas automaticamente por CNAE e
+                localização para salvar na base com telefone e QSA disponíveis.
               </CardDescription>
             </div>
 
@@ -368,7 +360,7 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
                       />
                     </th>
                     <th className="pb-2 pr-4">Empresa / CNPJ</th>
-                    <th className="pb-2 pr-4">Sócio Principal</th>
+                    <th className="pb-2 pr-4">Sócio / QSA</th>
                     <th className="pb-2 pr-4">Porte / Capital</th>
                     <th className="pb-2 pr-4">Abertura</th>
                     <th className="pb-2 pr-4">Localização</th>
@@ -391,11 +383,36 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
                       </td>
                       <td className="py-2.5 pr-4">
                         <div className="font-medium">{item.nomeFantasia}</div>
+                        <div className="max-w-[200px] truncate text-[10px] text-muted-foreground">
+                          {item.razaoSocial}
+                        </div>
+                        <div className="max-w-[200px] truncate text-[10px] text-muted-foreground">
+                          {item.cnaePrincipal}
+                        </div>
                         <div className="font-mono text-[11px] text-muted-foreground">
                           {formatCnpj(item.cnpj)}
                         </div>
+                        {item.email ? (
+                          <div className="max-w-[200px] truncate text-[10px] text-muted-foreground">
+                            {item.email}
+                          </div>
+                        ) : null}
                       </td>
-                      <td className="py-2.5 pr-4">{item.socioPrincipal}</td>
+                      <td className="max-w-[240px] py-2.5 pr-4">
+                        <div>{item.socioPrincipal}</div>
+                        {item.qsa.length > 0 ? (
+                          <ul className="mt-1 space-y-0.5 text-[10px] text-muted-foreground">
+                            {item.qsa.slice(0, 5).map((partner, index) => (
+                              <li key={`${partner.nome}-${index}`}>
+                                {partner.nome} — {partner.qualificacao}
+                              </li>
+                            ))}
+                            {item.qsa.length > 5 ? (
+                              <li>+ {item.qsa.length - 5} sócio(s)</li>
+                            ) : null}
+                          </ul>
+                        ) : null}
+                      </td>
                       <td className="py-2.5 pr-4">
                         <Badge variant="secondary">{item.porte}</Badge>{" "}
                         <span className="ml-1 text-muted-foreground">
@@ -407,8 +424,15 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
                       </td>
                       <td className="max-w-[200px] truncate py-2.5 pr-4 text-muted-foreground">
                         {item.enderecoCompleto}
+                        {item.cidade || item.uf ? (
+                          <div className="mt-0.5">
+                            {[item.cidade, item.uf].filter(Boolean).join("/")}
+                          </div>
+                        ) : null}
                       </td>
-                      <td className="py-2.5 font-mono">{item.phone}</td>
+                      <td className="py-2.5 font-mono">
+                        {item.phone || "Não informado"}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

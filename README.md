@@ -38,3 +38,14 @@ Plataforma SaaS B2B all-in-one de **Prospecção Ativa no WhatsApp (API Oficial 
    ```
 
 O build de produção gera o Prisma Client antes de compilar o Next.js (`prisma generate && next build`).
+
+### Busca automática de empresas por CNAE
+
+A descoberta de empresas por CNAE e município usa a API Comercial do CNPJ.ws,
+disponível no plano Premium. Configure `CNPJ_WS_API_TOKEN` no `.env` local e
+nas variáveis de ambiente da Vercel. A aplicação consulta os CNAEs do ICP e a
+cidade/UF do perfil; o provedor limita a assinatura a 500 requisições por minuto
+e pode ter defasagem cadastral de até 45 dias. Sem token válido, com plano sem
+acesso ao endpoint ou ao atingir o limite, a tela exibe a mensagem retornada
+para orientar a configuração ou a nova tentativa. Consulte a
+[documentação oficial de pesquisa de empresas](https://docs.cnpj.ws/referencia-de-api/api-comercial/pesquisa-de-empresas).

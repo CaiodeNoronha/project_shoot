@@ -22,12 +22,18 @@ export interface IcpTargetCnae {
 const NORONHA_REFRIGERACAO_CNAE_DIGITS = "2823200";
 const NORONHA_REFRIGERACAO_CNAE = "2823-2/00";
 
-const NORONHA_DEFAULT_ICP_TARGETS: IcpTargetCnae[] = [
+export const NORONHA_DEFAULT_ICP_TARGETS: IcpTargetCnae[] = [
   {
     codigo: "1096-1/00",
     descricao: "Fabricação de alimentos e pratos prontos",
     motivo:
       "Indústrias de alimentos e congelados dependem de temperatura controlada para produção, armazenamento e conservação.",
+  },
+  {
+    codigo: "1052-0/00",
+    descricao: "Fabricação de laticínios",
+    motivo:
+      "Laticínios precisam de refrigeração contínua na produção, conservação e distribuição.",
   },
   {
     codigo: "4711-3/02",
@@ -63,6 +69,7 @@ const NORONHA_DEFAULT_ICP_TARGETS: IcpTargetCnae[] = [
 
 const NORONHA_DEFAULT_ICP_KEYWORDS = [
   "Indústria alimentícia e alimentos congelados",
+  "Laticínios e cadeia de frio",
   "Supermercados e redes de varejo alimentar",
   "Frigoríficos e processamento de carnes",
   "Clínicas, hospitais e laboratórios",
@@ -115,6 +122,8 @@ export interface IcpDiscoveredCompany {
   capitalSocial: number;
   situacaoCadastral: string;
   enderecoCompleto: string;
+  cidade?: string;
+  uf?: string;
   email: string;
   qsa: QsaPartner[];
   managingPartnerFullName: string;
@@ -134,9 +143,9 @@ export interface IcpDiscoveryResponse {
   profile: BusinessProfileDto;
   companies: IcpDiscoveredCompany[];
   lookupErrors?: Array<{ cnpj: string; message: string }>;
-  invalidEntries?: string[];
-  processedCount?: number;
-  truncatedCount?: number;
+  notices?: string[];
+  totalAvailable?: number;
+  hasMore?: boolean;
   stats: {
     totalEvaluated: number;
     compatibleCount: number;
@@ -319,7 +328,7 @@ function buildFallbackIcpAnalysis(company: {
         targetDigits !== NORONHA_REFRIGERACAO_CNAE_DIGITS
       );
     })
-    .slice(0, 6);
+    .slice(0, isNoronhaRefrigeracao ? 7 : 6);
 
   return {
     icpTargetCnaes: filteredTargets,

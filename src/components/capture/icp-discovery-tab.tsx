@@ -38,7 +38,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 
 interface IcpDiscoveryTabProps {
   initialProfile: BusinessProfileDto | null;
@@ -83,7 +82,8 @@ export function IcpDiscoveryTab({
   >("ALL");
   const [antiCompetitor, setAntiCompetitor] = React.useState(true);
   const [antiDuplicate, setAntiDuplicate] = React.useState(true);
-  const [cnpjsText, setCnpjsText] = React.useState("");
+  const [city, setCity] = React.useState(initialProfile?.cidade ?? "");
+  const [uf, setUf] = React.useState(initialProfile?.uf ?? "");
 
   const [loading, setLoading] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
@@ -112,11 +112,12 @@ export function IcpDiscoveryTab({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          cnpjsText,
           porte,
           moment,
           antiCompetitor,
           antiDuplicate,
+          city,
+          uf,
         }),
       });
       const data = await response.json();
@@ -285,9 +286,10 @@ export function IcpDiscoveryTab({
                 ).
               </CardDescription>
               <p className="mt-2 max-w-3xl text-xs text-muted-foreground">
-                Cole até 20 CNPJs para consultar dados atuais na BrasilAPI ou
-                MinhaReceita. As fontes públicas consultam CNPJs conhecidos;
-                não fazem busca global por CNAE.
+                Busca empresas por CNAEs compatíveis com refrigeração usando a
+                cidade/UF do perfil. A pesquisa automática usa o CNPJ.ws
+                (plano Premium); os dados retornam com telefone, endereço e QSA
+                quando disponíveis.
               </p>
             </div>
 
@@ -302,20 +304,28 @@ export function IcpDiscoveryTab({
 
         <CardContent>
           <form onSubmit={handleDiscover} className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="icp-cnpjs">CNPJs para consultar</Label>
-              <Textarea
-                id="icp-cnpjs"
-                rows={4}
-                maxLength={1000}
-                value={cnpjsText}
-                onChange={(e) => setCnpjsText(e.target.value)}
-                placeholder={"00.000.000/0001-91\n33.000.167/0001-01"}
-                className="font-mono text-xs"
-                required
-              />
-            </div>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="icp-city">Cidade</Label>
+                <Input
+                  id="icp-city"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  placeholder="Cidade do perfil da empresa"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="icp-uf">UF</Label>
+                <Input
+                  id="icp-uf"
+                  maxLength={2}
+                  value={uf}
+                  onChange={(e) => setUf(e.target.value.toUpperCase())}
+                  placeholder="SP"
+                />
+              </div>
+
               <div className="space-y-1.5">
                 <Label htmlFor="icp-porte">Porte da Empresa</Label>
                 <Select
@@ -391,16 +401,16 @@ export function IcpDiscoveryTab({
                 ))}
               </div>
 
-              <Button type="submit" disabled={loading || !cnpjsText.trim()}>
+              <Button type="submit" disabled={loading}>
                 {loading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Calculando Score de Aderência...
+                    Buscando empresas reais por CNAE...
                   </>
                 ) : (
                   <>
                     <Sparkles className="h-4 w-4" />
-                    Descobrir Empresas Compatíveis
+                    Buscar empresas automaticamente
                   </>
                 )}
               </Button>
@@ -520,16 +530,18 @@ export function IcpDiscoveryTab({
                 ))}
               </ul>
             ) : null}
-            {discovery.invalidEntries?.length ? (
-              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
-                CNPJs ignorados por formato ou dígitos inválidos:{" "}
-                {discovery.invalidEntries.join(", ")}
-              </p>
+            {discovery.notices?.length ? (
+              <ul className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs">
+                {discovery.notices.map((notice, index) => (
+                  <li key={`${index}-${notice}`}>{notice}</li>
+                ))}
+              </ul>
             ) : null}
-            {discovery.truncatedCount ? (
+            {discovery.hasMore ? (
               <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
-                Foram consultados até 20 CNPJs; {discovery.truncatedCount}{" "}
-                CNPJ(s) válido(s) excedente(s) não foram processados.
+                O provedor informa mais resultados além dos carregados nesta
+                consulta; foram exibidas até 40 empresas para controlar tempo e
+                limite de requisições.
               </p>
             ) : null}
             {discovery.companies.length === 0 ? (
@@ -568,6 +580,11 @@ export function IcpDiscoveryTab({
                             <span className="text-sm font-bold">
                               {company.nomeFantasia}
                             </span>
+                            {company.razaoSocial !== company.nomeFantasia ? (
+                              <span className="text-xs text-muted-foreground">
+                                {company.razaoSocial}
+                              </span>
+                            ) : null}
                             <span className="font-mono text-xs text-muted-foreground">
                               {formatCnpj(company.cnpj)}
                             </span>
@@ -579,6 +596,7 @@ export function IcpDiscoveryTab({
 
                           <p className="text-xs text-muted-foreground">
                             {company.cnaePrincipal} •{" "}
+                            {[company.cidade, company.uf].filter(Boolean).join("/")} •{" "}
                             <span className="inline-flex items-center gap-1">
                               <MapPin className="h-3 w-3" />
                               {company.enderecoCompleto}

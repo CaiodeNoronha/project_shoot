@@ -13,6 +13,7 @@ const serverEnvSchema = z.object({
   GEMINI_MODEL: z.string().default("gemini-2.0-flash"),
   BRASIL_API_BASE_URL: z.string().default("https://brasilapi.com.br/api"),
   RECEITAWS_BASE_URL: z.string().default("https://receitaws.com.br/v1"),
+  CNPJ_WS_API_TOKEN: z.string().optional(),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
@@ -31,5 +32,6 @@ export function getServerEnv(): ServerEnv {
     GEMINI_MODEL: process.env.GEMINI_MODEL,
     BRASIL_API_BASE_URL: process.env.BRASIL_API_BASE_URL,
     RECEITAWS_BASE_URL: process.env.RECEITAWS_BASE_URL,
+    CNPJ_WS_API_TOKEN: process.env.CNPJ_WS_API_TOKEN,
   });
 }
