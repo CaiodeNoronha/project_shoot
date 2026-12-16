@@ -1,11 +1,14 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import {
+  normalizeBrazilianContactPhone,
+  extractCnpjsFromBatch,
   sanitizeAndValidateMobile,
   type PhoneSanitizationResult,
 } from "@/lib/leadSanitizer";
 import { sanitizeCnpj } from "@/lib/utils";
 import type { CnaeItem, LeadSource, QsaPartner } from "@/types/domain";
+import { lookupCnpjFromBrasilApi } from "@/services/brasilApi.service";
 
 export interface CaptureLeadCnpjInput {
   cnpj: string;
@@ -109,7 +112,11 @@ export async function saveCapturedLeads(
   const seenBatchCnpjs = new Set<string>();
 
   for (const item of items) {
-    const phoneInfo = sanitizeAndValidateMobile(item.phone);
+    const allowsCompanyPhone =
+      item.source === "MANUAL_CNPJ" || item.source === "CNPJ_FILTER";
+    const phoneInfo = allowsCompanyPhone
+      ? normalizeBrazilianContactPhone(item.phone)
+      : sanitizeAndValidateMobile(item.phone);
     if (!phoneInfo.valid || !phoneInfo.normalized) {
       summary.invalidPhoneCount += 1;
       summary.skipped.push({
@@ -212,6 +219,14 @@ export async function saveCapturedLeads(
         !Number.isNaN(Date.parse(candidate.input.cnpjData.dataAbertura))
           ? new Date(candidate.input.cnpjData.dataAbertura)
           : null;
+      const notes = [
+        candidate.input.notes?.trim(),
+        candidate.phoneInfo.isMobile
+          ? null
+          : "Telefone cadastrado da empresa; não validado como WhatsApp.",
+      ]
+        .filter(Boolean)
+        .join(" | ");
 
       const created = await prisma.lead.create({
         data: {
@@ -221,8 +236,8 @@ export async function saveCapturedLeads(
           companyName: candidate.input.companyName?.trim() || null,
           source: candidate.input.source,
           temperature: "COLD",
-          aiActive: true,
-          notes: candidate.input.notes?.trim() || null,
+          aiActive: candidate.phoneInfo.isMobile,
+          notes: notes || null,
           stageId: stage.id,
           cnpjData: candidate.input.cnpjData && candidate.cleanCnpj
             ? {
@@ -282,8 +297,9 @@ export async function saveCapturedLeads(
 // =============================================================================
 
 export interface CnpjFilterParams {
+  cnpjsText: string;
   cnae?: string;
-  openingPeriod?: "7d" | "15d" | "30d" | "custom";
+  openingPeriod?: "all" | "7d" | "15d" | "30d" | "custom";
   startDate?: string;
   endDate?: string;
   uf?: string;
@@ -298,7 +314,7 @@ export interface CnpjFilterCandidate {
   cnaePrincipal: string;
   dataAbertura: string;
   porte: string;
-  capitalSocial: number;
+  capitalSocial: number | null;
   situacaoCadastral: string;
   enderecoCompleto: string;
   phone: string;
@@ -307,144 +323,140 @@ export interface CnpjFilterCandidate {
   qsa: QsaPartner[];
 }
 
-function daysAgoIso(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - days);
-  return d.toISOString().slice(0, 10);
-}
-
 /**
- * Busca B2B por filtros de CNPJ (CNAE, Data de Abertura, UF, Município, Porte).
- * Usa fallback realista estruturado caso nenhuma chave paga de base Receita esteja no .env.
+ * Consulta uma lista de CNPJs em APIs públicas e filtra os dados cadastrais retornados.
  */
 export async function searchCnpjByFilters(params: CnpjFilterParams): Promise<{
-  mode: "live" | "fallback";
+  mode: "live";
   notice: string;
   results: CnpjFilterCandidate[];
+  invalidEntries: string[];
+  errors: Array<{ cnpj: string; message: string }>;
+  totalRequested: number;
+  processedCount: number;
+  truncatedCount: number;
 }> {
-  const uf = (params.uf || "SP").toUpperCase();
-  const city = params.city?.trim() || (uf === "SP" ? "São Paulo" : uf === "RJ" ? "Rio de Janeiro" : "Curitiba");
-  const cnaeLabel =
-    params.cnae?.trim() || "6201-5/01 - Desenvolvimento de software sob encomenda";
-  const porteSelected =
-    params.porte && params.porte !== "ALL" ? params.porte : null;
+  const { validCnpjs, invalidEntries } = extractCnpjsFromBatch(
+    params.cnpjsText
+  );
+  const requestedCnpjs = validCnpjs.slice(0, 20);
+  const errors: Array<{ cnpj: string; message: string }> = [];
+  const results: CnpjFilterCandidate[] = [];
+  const cnaeQuery = params.cnae?.trim() ?? "";
+  const cnaeQueryDigits = cnaeQuery.replace(/\D/g, "");
+  const cityQuery = params.city?.trim().toLocaleLowerCase("pt-BR") ?? "";
+  const ufQuery = params.uf?.trim().toUpperCase() ?? "";
+  const openingCutoff = new Date();
 
-  const maxDays =
-    params.openingPeriod === "7d"
-      ? 7
-      : params.openingPeriod === "15d"
-        ? 15
-        : params.openingPeriod === "30d"
-          ? 30
-          : 25;
+  if (params.openingPeriod === "7d") openingCutoff.setDate(openingCutoff.getDate() - 7);
+  if (params.openingPeriod === "15d") openingCutoff.setDate(openingCutoff.getDate() - 15);
+  if (params.openingPeriod === "30d") openingCutoff.setDate(openingCutoff.getDate() - 30);
 
-  const dddByUf: Record<string, string> = {
-    SP: "11",
-    RJ: "21",
-    MG: "31",
-    PR: "41",
-    SC: "47",
-    RS: "51",
-    DF: "61",
-    GO: "62",
-    BA: "71",
-    PE: "81",
-    CE: "85",
-  };
-  const ddd = dddByUf[uf] ?? "11";
+  for (const cnpj of requestedCnpjs) {
+    try {
+      const company = await lookupCnpjFromBrasilApi(cnpj);
+      const allCnaes = [
+        { codigo: company.cnaeCodigo, descricao: company.cnaePrincipal },
+        ...company.cnaesSecundarios,
+      ];
+      const cnaeMatches = !cnaeQuery
+        ? true
+        : cnaeQueryDigits
+          ? allCnaes.some((cnae) =>
+              cnae.codigo.replace(/\D/g, "").startsWith(cnaeQueryDigits)
+            )
+          : allCnaes.some((cnae) =>
+              `${cnae.codigo} ${cnae.descricao}`
+                .toLocaleLowerCase("pt-BR")
+                .includes(cnaeQuery.toLocaleLowerCase("pt-BR"))
+            );
+      if (!cnaeMatches) continue;
 
-  const templates = [
-    {
-      cnpj: "48921345000108",
-      razaoSocial: `NEXUS SOLUCOES CORPORATIVAS ${uf} LTDA`,
-      nomeFantasia: `Nexus Corp ${city}`,
-      porte: porteSelected ?? "ME",
-      capitalSocial: 150000,
-      socio: "Rodrigo Vasconcelos",
-      phoneSuffix: "994128801",
-      email: "contato@nexuscorp.com.br",
-      daysBack: Math.min(2, maxDays),
-      street: "Av. Paulista, 1450 - Bela Vista",
-    },
-    {
-      cnpj: "51734920000142",
-      razaoSocial: `VANGUARDA COMERCIO E SERVICOS B2B LTDA`,
-      nomeFantasia: `Vanguarda B2B`,
-      porte: porteSelected ?? "EPP",
-      capitalSocial: 380000,
-      socio: "Beatriz Nogueira",
-      phoneSuffix: "987614420",
-      email: "comercial@vanguardab2b.com.br",
-      daysBack: Math.min(5, maxDays),
-      street: "Rua XV de Novembro, 720 - Centro",
-    },
-    {
-      cnpj: "53841290000161",
-      razaoSocial: `IMPULSO GESTAO EMPRESARIAL E TECH LTDA`,
-      nomeFantasia: `Impulso Tech`,
-      porte: porteSelected ?? "ME",
-      capitalSocial: 90000,
-      socio: "Thiago Montenegro",
-      phoneSuffix: "991085533",
-      email: "thiago@impulsotech.com.br",
-      daysBack: Math.min(11, maxDays),
-      street: "Av. Brigadeiro Faria Lima, 2100 - Pinheiros",
-    },
-    {
-      cnpj: "55198432000119",
-      razaoSocial: `ALPHABRASIL ENGENHARIA E SISTEMAS S.A.`,
-      nomeFantasia: `AlphaBrasil Sistemas`,
-      porte: porteSelected ?? "DEMAIS",
-      capitalSocial: 950000,
-      socio: "Carla Mendonça",
-      phoneSuffix: "996327710",
-      email: "diretoria@alphabrasil.com.br",
-      daysBack: Math.min(14, maxDays),
-      street: "Av. Batel, 1180 - Batel",
-    },
-    {
-      cnpj: "56402187000193",
-      razaoSocial: `PRIME CONSULTORIA ESTRATEGICA MEI`,
-      nomeFantasia: `Prime Estratégica`,
-      porte: porteSelected ?? "MEI",
-      capitalSocial: 25000,
-      socio: "Daniela Siqueira",
-      phoneSuffix: "983219944",
-      email: "daniela@primeestrategica.com.br",
-      daysBack: Math.min(20, maxDays),
-      street: "Rua Rio Grande do Sul, 430 - Funcionários",
-    },
-  ];
+      const address = company.enderecoCompleto.toLocaleLowerCase("pt-BR");
+      if (
+        ufQuery &&
+        company.uf?.toUpperCase() !== ufQuery
+      ) {
+        continue;
+      }
+      if (cityQuery && !address.includes(cityQuery)) continue;
 
-  const results: CnpjFilterCandidate[] = templates.map((tpl) => {
-    const openingDate =
-      params.openingPeriod === "custom" && params.startDate
-        ? params.startDate
-        : daysAgoIso(tpl.daysBack);
+      const normalizedPorte = normalizeCompanyPorte(company.porte);
+      if (
+        params.porte &&
+        params.porte !== "ALL" &&
+        normalizedPorte !== params.porte
+      ) {
+        continue;
+      }
 
-    return {
-      cnpj: tpl.cnpj,
-      razaoSocial: tpl.razaoSocial,
-      nomeFantasia: tpl.nomeFantasia,
-      cnaePrincipal: cnaeLabel,
-      dataAbertura: openingDate,
-      porte: tpl.porte,
-      capitalSocial: tpl.capitalSocial,
-      situacaoCadastral: "ATIVA",
-      enderecoCompleto: `${tpl.street}, ${city}/${uf}`,
-      phone: `(${ddd}) ${tpl.phoneSuffix.slice(0, 5)}-${tpl.phoneSuffix.slice(5)}`,
-      email: tpl.email,
-      socioPrincipal: tpl.socio,
-      qsa: [{ nome: tpl.socio, qualificacao: "Sócio-Administrador" }],
-    };
-  });
+      const openedAt = company.dataAbertura
+        ? new Date(company.dataAbertura)
+        : null;
+      if (params.openingPeriod === "custom") {
+        if (
+          !openedAt ||
+          (params.startDate && openedAt < new Date(params.startDate)) ||
+          (params.endDate &&
+            openedAt > new Date(`${params.endDate}T23:59:59.999`))
+        ) {
+          continue;
+        }
+      } else if (
+        params.openingPeriod &&
+        params.openingPeriod !== "all" &&
+        (!openedAt || openedAt < openingCutoff)
+      ) {
+        continue;
+      }
+
+      const companyPhone =
+        company.mobileValidation.normalized ?? company.rawPhones[0] ?? "";
+      const normalizedPhone = normalizeBrazilianContactPhone(companyPhone);
+      results.push({
+        cnpj: company.cnpj,
+        razaoSocial: company.razaoSocial,
+        nomeFantasia: company.nomeFantasia || company.razaoSocial,
+        cnaePrincipal: company.cnaePrincipal,
+        dataAbertura: company.dataAbertura ?? "",
+        porte: normalizedPorte,
+        capitalSocial: company.capitalSocial,
+        situacaoCadastral: company.situacaoCadastral ?? "Não informado",
+        enderecoCompleto: company.enderecoCompleto,
+        phone: normalizedPhone.formatted ?? companyPhone,
+        email: company.email ?? "",
+        socioPrincipal: company.primaryContactName,
+        qsa: company.qsa,
+      });
+    } catch (error) {
+      errors.push({
+        cnpj,
+        message:
+          error instanceof Error ? error.message : "Falha na consulta pública",
+      });
+    }
+  }
 
   return {
-    mode: "fallback",
+    mode: "live",
     notice:
-      "Modo Demonstração B2B ativo: nenhuma chave paga de bulk CNPJ (Casa dos Dados / ReceitaWS Premium) configurada no .env.",
+      "Dados consultados em tempo real na BrasilAPI ou, em caso de falha, na MinhaReceita. Informe CNPJs para consultar; as APIs públicas não oferecem busca global por CNAE.",
     results,
+    invalidEntries,
+    errors,
+    totalRequested: validCnpjs.length,
+    processedCount: requestedCnpjs.length,
+    truncatedCount: Math.max(0, validCnpjs.length - requestedCnpjs.length),
   };
+}
+
+function normalizeCompanyPorte(porte: string | null): string {
+  const normalized = porte?.trim().toLocaleLowerCase("pt-BR") ?? "";
+  if (normalized.includes("micro")) return "ME";
+  if (normalized.includes("pequeno")) return "EPP";
+  if (normalized.includes("mei")) return "MEI";
+  if (normalized.includes("demais")) return "DEMAIS";
+  return porte?.trim() || "Não informado";
 }
 
 export interface GoogleMapsSearchParams {

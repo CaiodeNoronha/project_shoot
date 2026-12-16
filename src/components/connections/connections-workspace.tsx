@@ -122,7 +122,15 @@ export function ConnectionsWorkspace({
     null
   );
 
-  const webhookUrl = `${appUrl.replace(/\/$/, "")}/api/webhooks/whatsapp`;
+  const [browserOrigin, setBrowserOrigin] = React.useState("");
+  React.useEffect(() => {
+    setBrowserOrigin(window.location.origin);
+  }, []);
+
+  const callbackBaseUrl = appUrl || browserOrigin;
+  const webhookUrl = callbackBaseUrl
+    ? `${callbackBaseUrl.replace(/\/$/, "")}/api/webhooks/whatsapp`
+    : "";
 
   async function handleCopyWebhook() {
     await navigator.clipboard.writeText(webhookUrl);
@@ -376,6 +384,7 @@ export function ConnectionsWorkspace({
                   variant="outline"
                   size="icon"
                   onClick={handleCopyWebhook}
+                  disabled={!webhookUrl}
                   aria-label="Copiar URL do Webhook"
                 >
                   {copiedWebhook ? (

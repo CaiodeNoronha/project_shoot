@@ -27,8 +27,11 @@ export default async function ConexoesPage() {
     }),
   ]);
 
+  const configuredAppUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  const vercelHost = process.env.VERCEL_URL?.trim().replace(/^https?:\/\//i, "");
   const appUrl =
-    process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+    configuredAppUrl ||
+    (vercelHost ? `https://${vercelHost}` : "");
 
   return (
     <ConnectionsWorkspace

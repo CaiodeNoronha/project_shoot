@@ -19,6 +19,56 @@ export interface IcpTargetCnae {
   motivo: string;
 }
 
+const NORONHA_REFRIGERACAO_CNAE_DIGITS = "2823200";
+const NORONHA_REFRIGERACAO_CNAE = "2823-2/00";
+
+const NORONHA_DEFAULT_ICP_TARGETS: IcpTargetCnae[] = [
+  {
+    codigo: "1096-1/00",
+    descricao: "Fabricação de alimentos e pratos prontos",
+    motivo:
+      "Indústrias de alimentos e congelados dependem de temperatura controlada para produção, armazenamento e conservação.",
+  },
+  {
+    codigo: "4711-3/02",
+    descricao: "Supermercados e redes de varejo alimentar",
+    motivo:
+      "Operações com câmaras frias e exposição refrigerada precisam de disponibilidade contínua e resposta rápida.",
+  },
+  {
+    codigo: "1011-2/01",
+    descricao: "Frigoríficos e abate de bovinos",
+    motivo:
+      "A cadeia de processamento e conservação de carnes depende de refrigeração contínua e controle rigoroso de temperatura.",
+  },
+  {
+    codigo: "8630-5/02",
+    descricao: "Clínicas com exames complementares",
+    motivo:
+      "Clínicas e laboratórios precisam conservar insumos, amostras e ambientes em condições controladas.",
+  },
+  {
+    codigo: "8610-1/01",
+    descricao: "Hospitais com atendimento hospitalar",
+    motivo:
+      "Hospitais dependem de climatização e refrigeração confiáveis para áreas clínicas, insumos e operação contínua.",
+  },
+  {
+    codigo: "5211-7/99",
+    descricao: "Armazenagem e logística de cadeia fria",
+    motivo:
+      "Centros de armazenagem refrigerada precisam manter temperatura estável durante toda a operação.",
+  },
+];
+
+const NORONHA_DEFAULT_ICP_KEYWORDS = [
+  "Indústria alimentícia e alimentos congelados",
+  "Supermercados e redes de varejo alimentar",
+  "Frigoríficos e processamento de carnes",
+  "Clínicas, hospitais e laboratórios",
+  "Logística refrigerada e cadeia fria",
+];
+
 export interface BusinessProfileDto {
   id: string;
   cnpj: string;
@@ -38,6 +88,7 @@ export interface BusinessProfileDto {
 
 export type DiscoveredPhoneStatus =
   | "WHATSAPP_VALIDATED"
+  | "MOBILE_FORMAT_VALIDATED"
   | "LANDLINE_ACCOUNTANT"
   | "ENRICHED_VIA_MAPS";
 
@@ -57,7 +108,10 @@ export interface IcpDiscoveredCompany {
   porte: "MEI" | "ME" | "EPP" | "DEMAIS";
   dataAbertura: string;
   ageDays: number;
-  momentLabel: "Recém-aberta (< 90 dias)" | "Consolidada (+1 ano)";
+  momentLabel:
+    | "Recém-aberta (< 90 dias)"
+    | "Consolidada (+1 ano)"
+    | "Data não informada";
   capitalSocial: number;
   situacaoCadastral: string;
   enderecoCompleto: string;
@@ -79,6 +133,10 @@ export interface IcpDiscoveredCompany {
 export interface IcpDiscoveryResponse {
   profile: BusinessProfileDto;
   companies: IcpDiscoveredCompany[];
+  lookupErrors?: Array<{ cnpj: string; message: string }>;
+  invalidEntries?: string[];
+  processedCount?: number;
+  truncatedCount?: number;
   stats: {
     totalEvaluated: number;
     compatibleCount: number;
@@ -104,7 +162,11 @@ export function extractManagingPartnerFirstName(
   fallbackName: string
 ): { fullName: string; firstName: string } {
   const priorityPartner =
-    qsa.find((p) => /administrador|diretor|presidente|titular/i.test(p.qualificacao)) ??
+    qsa.find((p) =>
+      /administrador|diretor|presidente|titular|gerente|propriet[aá]rio|representante/i.test(
+        p.qualificacao
+      )
+    ) ??
     qsa[0];
 
   const fullNameRaw = priorityPartner?.nome?.trim() || fallbackName;
@@ -143,51 +205,65 @@ function buildFallbackIcpAnalysis(company: {
   const cnaeLower = company.cnaePrincipal.toLowerCase();
   const displayName = company.nomeFantasia || company.razaoSocial;
   const ownDigits = normalizeCnaeDigits(company.cnaeCodigo);
+  const isNoronhaRefrigeracao =
+    ownDigits === NORONHA_REFRIGERACAO_CNAE_DIGITS;
 
-  let catalog: IcpTargetCnae[] = [
-    {
-      codigo: "8630-5/04",
-      descricao: "Atividade odontológica e clínicas especializadas",
-      motivo: "Alto ticket médio e necessidade recorrente de agenda e pós-venda via WhatsApp.",
-    },
-    {
-      codigo: "4781-4/00",
-      descricao: "Comércio varejista e redes estruturadas",
-      motivo: "Volume comercial que demanda qualificação rápida e atendimento automatizado.",
-    },
-    {
-      codigo: "6920-6/01",
-      descricao: "Escritórios de contabilidade e consultoria empresarial",
-      motivo: "Decisores B2B acessíveis em QSA com dor clara de captação previsível de clientes.",
-    },
-    {
-      codigo: "4930-2/02",
-      descricao: "Transporte rodoviário de cargas e logística B2B",
-      motivo: "Operações regionais que fecham contratos recorrentes via prospecção ativa.",
-    },
-    {
-      codigo: "4321-5/00",
-      descricao: "Engenharia elétrica, instalações e energia solar",
-      motivo: "Ticket elevado e equipes de vendas externas que precisam de leads qualificados.",
-    },
-  ];
+  let catalog: IcpTargetCnae[] = isNoronhaRefrigeracao
+    ? NORONHA_DEFAULT_ICP_TARGETS
+    : [
+        {
+          codigo: "8630-5/04",
+          descricao: "Atividade odontológica e clínicas especializadas",
+          motivo:
+            "Alto ticket médio e necessidade recorrente de agenda e pós-venda via WhatsApp.",
+        },
+        {
+          codigo: "4781-4/00",
+          descricao: "Comércio varejista e redes estruturadas",
+          motivo:
+            "Volume comercial que demanda qualificação rápida e atendimento automatizado.",
+        },
+        {
+          codigo: "6920-6/01",
+          descricao: "Escritórios de contabilidade e consultoria empresarial",
+          motivo:
+            "Decisores B2B acessíveis em QSA com dor clara de captação previsível de clientes.",
+        },
+        {
+          codigo: "4930-2/02",
+          descricao: "Transporte rodoviário de cargas e logística B2B",
+          motivo:
+            "Operações regionais que fecham contratos recorrentes via prospecção ativa.",
+        },
+        {
+          codigo: "4321-5/00",
+          descricao: "Engenharia elétrica, instalações e energia solar",
+          motivo:
+            "Ticket elevado e equipes de vendas externas que precisam de leads qualificados.",
+        },
+      ];
 
-  let keywords = [
-    "Clínicas e Saúde Privada",
-    "Contabilidade Consultiva",
-    "Engenharia e Energia Solar",
-    "Transportadoras e Logística",
-    "Distribuidoras B2B",
-  ];
+  let keywords = isNoronhaRefrigeracao
+    ? NORONHA_DEFAULT_ICP_KEYWORDS
+    : [
+        "Clínicas e Saúde Privada",
+        "Contabilidade Consultiva",
+        "Engenharia e Energia Solar",
+        "Transportadoras e Logística",
+        "Distribuidoras B2B",
+      ];
 
-  let approachTrigger = `Olá {{nome}}, notei a atuação da {{empresa}} e quis conectar nossa operação da ${displayName} para acelerar a captação previsível de clientes B2B no WhatsApp com qualificação automática.`;
+  let approachTrigger = isNoronhaRefrigeracao
+    ? `Olá {{nome}}, aqui é da Noronha Refrigeração Industrial. Vi que a {{empresa}} depende de temperatura controlada e queria entender se há alguma necessidade em refrigeração ou ventilação industrial/comercial que nossa equipe possa avaliar.`
+    : `Olá {{nome}}, notei a atuação da {{empresa}} e quis conectar nossa operação da ${displayName} para acelerar a captação previsível de clientes B2B no WhatsApp com qualificação automática.`;
 
   if (
-    cnaeLower.includes("software") ||
-    cnaeLower.includes("tecnologia") ||
-    cnaeLower.includes("informática") ||
-    cnaeLower.includes("consultoria") ||
-    cnaeLower.includes("dados")
+    !isNoronhaRefrigeracao &&
+    (cnaeLower.includes("software") ||
+      cnaeLower.includes("tecnologia") ||
+      cnaeLower.includes("informática") ||
+      cnaeLower.includes("consultoria") ||
+      cnaeLower.includes("dados"))
   ) {
     keywords = [
       "Clínicas Médicas e Odontológicas",
@@ -198,9 +274,10 @@ function buildFallbackIcpAnalysis(company: {
     ];
     approachTrigger = `Oi {{nome}}, vi que a {{empresa}} atua em um mercado competitivo. Aqui na ${displayName} ajudamos empresas desse perfil a transformar prospecção fria em reuniões qualificadas no WhatsApp sem aumentar custo operacional.`;
   } else if (
-    cnaeLower.includes("comércio") ||
-    cnaeLower.includes("atacado") ||
-    cnaeLower.includes("indústria")
+    !isNoronhaRefrigeracao &&
+    (cnaeLower.includes("comércio") ||
+      cnaeLower.includes("atacado") ||
+      cnaeLower.includes("indústria"))
   ) {
     catalog = [
       {
@@ -235,14 +312,22 @@ function buildFallbackIcpAnalysis(company: {
 
   // Garante que o próprio CNAE da empresa nunca entre na lista de ICP comprador
   const filteredTargets = catalog
-    .filter((item) => normalizeCnaeDigits(item.codigo) !== ownDigits)
-    .slice(0, 4);
+    .filter((item) => {
+      const targetDigits = normalizeCnaeDigits(item.codigo);
+      return (
+        targetDigits !== ownDigits &&
+        targetDigits !== NORONHA_REFRIGERACAO_CNAE_DIGITS
+      );
+    })
+    .slice(0, 6);
 
   return {
     icpTargetCnaes: filteredTargets,
     icpKeywords: keywords,
     approachTrigger,
-    analysisSummary: `ICP calibrado para ${displayName} (${company.cnaePrincipal}) em ${company.cidade ?? "Brasil"}/${company.uf ?? "BR"}, priorizando decisores B2B fora do seu próprio CNAE.`,
+    analysisSummary: isNoronhaRefrigeracao
+      ? `ICP inicial da Noronha Refrigeração Industrial (${NORONHA_REFRIGERACAO_CNAE}) priorizando indústria alimentícia, supermercados, frigoríficos, clínicas e hospitais, e logística refrigerada em ${company.cidade ?? "Brasil"}/${company.uf ?? "BR"}.`
+      : `ICP calibrado para ${displayName} (${company.cnaePrincipal}) em ${company.cidade ?? "Brasil"}/${company.uf ?? "BR"}, priorizando decisores B2B fora do seu próprio CNAE.`,
   };
 }
 
@@ -261,6 +346,12 @@ async function generateIcpWithOpenAi(company: {
 } | null> {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) return null;
+  const ownDigits = normalizeCnaeDigits(company.cnaeCodigo);
+  const isNoronhaRefrigeracao =
+    ownDigits === NORONHA_REFRIGERACAO_CNAE_DIGITS;
+  const noronhaInstructions = isNoronhaRefrigeracao
+    ? ` Priorize nesta ordem os nichos de refrigeração contínua: indústria alimentícia, supermercados, frigoríficos, clínicas, hospitais e logística refrigerada/cadeia fria. Considere estes CNAEs válidos como referência: 1096-1/00, 4711-3/02, 1011-2/01, 8630-5/02, 8610-1/01 e 5211-7/99.`
+    : "";
 
   try {
     const response = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -276,8 +367,7 @@ async function generateIcpWithOpenAi(company: {
         messages: [
           {
             role: "system",
-            content:
-              "Você é um estrategista B2B de ICP no Brasil. Dado o CNPJ/CNAE da empresa do usuário, gere 4 CNAEs compradores ideais (NUNCA repita o CNAE da própria empresa), 5 palavras-chave comerciais, um gatilho de abordagem curto para WhatsApp usando {{nome}} e {{empresa}}, e um resumo curto. Retorne JSON exato: {\"icpTargetCnaes\": [{\"codigo\": \"0000-0/00\", \"descricao\": string, \"motivo\": string}], \"icpKeywords\": [string], \"approachTrigger\": string, \"analysisSummary\": string}.",
+            content: `Você é um estrategista B2B de ICP no Brasil. Gere até 6 CNAEs compradores adequados ao negócio informado; nunca inclua o CNAE da própria empresa nem o CNAE concorrente ${NORONHA_REFRIGERACAO_CNAE}.${noronhaInstructions} Use CNAEs válidos, 5 palavras-chave comerciais e um gatilho curto para WhatsApp com {{nome}} e {{empresa}}. Não prometa serviços ou especificações não informados. Retorne JSON exato: {"icpTargetCnaes": [{"codigo": "0000-0/00", "descricao": string, "motivo": string}], "icpKeywords": [string], "approachTrigger": string, "analysisSummary": string}.`,
           },
           {
             role: "user",
@@ -310,11 +400,19 @@ async function generateIcpWithOpenAi(company: {
       return null;
     }
 
-    const ownDigits = normalizeCnaeDigits(company.cnaeCodigo);
+    const icpTargetCnaes = parsed.icpTargetCnaes
+      .filter((c) => {
+        const targetDigits = normalizeCnaeDigits(c.codigo);
+        return (
+          targetDigits !== ownDigits &&
+          targetDigits !== NORONHA_REFRIGERACAO_CNAE_DIGITS
+        );
+      })
+      .slice(0, 6);
+    if (icpTargetCnaes.length === 0) return null;
+
     return {
-      icpTargetCnaes: parsed.icpTargetCnaes
-        .filter((c) => normalizeCnaeDigits(c.codigo) !== ownDigits)
-        .slice(0, 5),
+      icpTargetCnaes,
       icpKeywords: Array.isArray(parsed.icpKeywords)
         ? parsed.icpKeywords.slice(0, 6)
         : [],
@@ -375,7 +473,7 @@ export async function getActiveBusinessProfile(): Promise<BusinessProfileDto | n
 
 /**
  * Consulta o CNPJ do próprio usuário na BrasilAPI, gera inteligência de ICP
- * (3-5 CNAEs compradores, palavras-chave e gatilho personalizado) e salva no banco.
+ * (CNAEs compradores, palavras-chave e gatilho personalizado) e salva no banco.
  */
 export async function analyzeAndSaveMyBusinessCnpj(
   rawCnpj: string
@@ -444,7 +542,7 @@ function isoDaysAgo(days: number): string {
 /**
  * Descobre empresas compatíveis com o ICP do Meu CNPJ aplicando:
  * - Filtros de Porte (MEI, ME, EPP, DEMAIS) e Momento (Recém-abertas < 90d vs Consolidadas +1 ano)
- * - Trava Anti-Concorrente (ignora mesmo CNAE do Meu CNPJ)
+ * - Trava Anti-Concorrente (sempre bloqueia 2823-2/00 e pode ignorar o CNAE próprio)
  * - Trava Anti-Duplicidade (ignora CNPJs/telefones já presentes no banco)
  * - Score de Aderência (0-100) + primeiro nome do Sócio-Administrador (QSA) + Status do Telefone
  */
@@ -467,11 +565,8 @@ export async function discoverIcpCompatibleLeads(
   const cnpjSet = new Set(existingCnpjs.map((c) => c.cnpj));
 
   const targetCnaes = profile.icpTargetCnaes;
-  const fallbackTarget: IcpTargetCnae = targetCnaes[0] ?? {
-    codigo: "8630-5/04",
-    descricao: "Atividade odontológica",
-    motivo: "Alto fit comercial B2B",
-  };
+  const fallbackTarget: IcpTargetCnae =
+    targetCnaes[0] ?? NORONHA_DEFAULT_ICP_TARGETS[0];
   const target1 = targetCnaes[0] ?? fallbackTarget;
   const target2 = targetCnaes[1] ?? target1;
   const target3 = targetCnaes[2] ?? target1;
@@ -609,8 +704,8 @@ export async function discoverIcpCompatibleLeads(
       cnpj: "49182736000104",
       razaoSocial: "CONCORRENTE DIRETO DO MESMO CNAE LTDA",
       nomeFantasia: "Parceiro Mesmo CNAE",
-      cnaeCodigo: profile.cnaeCodigo,
-      cnaePrincipal: profile.cnaePrincipal,
+      cnaeCodigo: NORONHA_REFRIGERACAO_CNAE_DIGITS,
+      cnaePrincipal: `${NORONHA_REFRIGERACAO_CNAE} - Fabricação de máquinas e aparelhos de refrigeração e ventilação industrial/comercial`,
       porte: "ME",
       ageDays: 420,
       capitalSocial: 200000,
@@ -628,12 +723,19 @@ export async function discoverIcpCompatibleLeads(
   const companies: IcpDiscoveredCompany[] = [];
 
   for (const item of rawPool) {
-    const isCompetitor =
+    const isNoronhaCompetitor =
+      normalizeCnaeDigits(item.cnaeCodigo) ===
+      NORONHA_REFRIGERACAO_CNAE_DIGITS;
+    const isProfileCompetitor =
       Boolean(profile.cnaeCodigo) &&
       normalizeCnaeDigits(item.cnaeCodigo) ===
         normalizeCnaeDigits(profile.cnaeCodigo);
+    const isCompetitor = isNoronhaCompetitor || isProfileCompetitor;
 
-    if (filters.antiCompetitor && isCompetitor) {
+    if (
+      isNoronhaCompetitor ||
+      (filters.antiCompetitor && isProfileCompetitor)
+    ) {
       filteredCompetitorsCount += 1;
       continue;
     }

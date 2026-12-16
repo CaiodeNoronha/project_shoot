@@ -13,9 +13,9 @@ export default async function AgenteIaPage() {
   const questions = Array.isArray(config?.qualificationQuestions)
     ? config.qualificationQuestions.map((q) => String(q))
     : [
-        "Como vocês estruturam hoje a geração de novos clientes B2B?",
-        "Quantos vendedores atuam no comercial atualmente?",
-        "Qual é o principal gargalo entre prospecção e fechamento?",
+        "A operação depende de produtos, insumos ou ambientes em temperatura controlada?",
+        "Que tipo de refrigeração ou ventilação vocês utilizam atualmente?",
+        "A necessidade envolve novo projeto, ampliação, modernização ou suporte técnico?",
       ];
 
   return (
@@ -25,17 +25,17 @@ export default async function AgenteIaPage() {
         isActive: config?.isActive ?? true,
         toneOfVoice:
           config?.toneOfVoice ??
-          "Consultivo, direto, empático e focado em B2B",
+          "Consultivo, direto, empático e tecnicamente responsável",
         companyContext:
           config?.companyContext ??
-          "Somos uma empresa de tecnologia B2B especializada em prospecção ativa e automação comercial no WhatsApp.",
+          "A Noronha Refrigeração Industrial oferece soluções de refrigeração e ventilação para aplicações industriais e comerciais, com foco em operações que dependem de temperatura controlada: indústria alimentícia, supermercados, frigoríficos, clínicas, hospitais e logística refrigerada. Não invente capacidades, escopo, prazos ou preços; encaminhe detalhes técnicos à equipe responsável.",
         systemPrompt:
           config?.systemPrompt ??
-          "Você é uma SDR especialista em prospecção B2B. Qualifique decisores com perguntas curtas e naturais.",
+          "Você é a Clara, SDR da Noronha Refrigeração Industrial. Identifique necessidades de refrigeração ou ventilação industrial/comercial, qualifique a operação e encaminhe oportunidades à equipe comercial/técnica. Não se apresente como empresa de tecnologia nem prometa condições não confirmadas.",
         qualificationQuestions: questions,
         handoffCriteria:
           config?.handoffCriteria ??
-          "Realizar transbordo quando o lead confirmar interesse em reunião, proposta ou demonstração.",
+          "Encaminhe à equipe comercial/técnica quando o contato for responsável pela operação, confirmar uma necessidade concreta de refrigeração/ventilação ou cadeia fria e solicitar avaliação, projeto ou suporte. Não confirme preço, capacidade ou prazo sem validação técnica.",
         modelName: config?.modelName ?? "gpt-4o-mini",
         temperature: config?.temperature ?? 0.4,
         maxContextMessages: config?.maxContextMessages ?? 15,

@@ -88,7 +88,7 @@ function buildSimulatedDecision(params: {
       ? ` (atuação em ${params.cnaePrincipal})`
       : "";
     return {
-      reply: `Perfeito, ${params.leadName}! Como a ${companyLabel} tem foco comercial claro, já estou conectando um de nossos executivos especialistas para dar sequência com uma demonstração sob medida para vocês. Em instantes ele te chama por aqui!`,
+      reply: `Perfeito, ${params.leadName}! Vou encaminhar sua necessidade à equipe comercial/técnica da Noronha Refrigeração Industrial para avaliar a solução adequada. Em breve damos sequência por aqui.`,
       temperature: "HOT",
       shouldHandoff: true,
       executiveSummary: `Lead ${params.leadName} da ${companyLabel}${cnaeText} demonstrou interesse ativo na última mensagem ("${params.inboundText.slice(0, 140)}"). Qualificado por ${params.assistantName} e pronto para abordagem consultiva do vendedor.`,
@@ -97,7 +97,7 @@ function buildSimulatedDecision(params: {
 
   const nextQuestion =
     params.questions[0] ??
-    "Como vocês estruturam hoje a geração de novos clientes B2B?";
+    "A operação depende de produtos, insumos ou ambientes em temperatura controlada?";
 
   return {
     reply: `Ótimo falar com você, ${params.leadName}! Aqui é a ${params.assistantName}. Para eu entender melhor o momento da ${companyLabel}, me conta: ${nextQuestion}`,

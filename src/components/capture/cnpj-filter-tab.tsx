@@ -20,6 +20,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 
 interface CnpjFilterTabProps {
   onImportComplete: (summary: ImportLeadsSummary) => void;
@@ -30,16 +31,17 @@ const BRAZIL_UFS = [
 ];
 
 export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
+  const [cnpjsText, setCnpjsText] = React.useState("");
   const [cnae, setCnae] = React.useState(
-    "6201-5/01 - Desenvolvimento de software"
+    "1096-1/00 - Fabricação de alimentos e pratos prontos"
   );
   const [openingPeriod, setOpeningPeriod] = React.useState<
-    "7d" | "15d" | "30d" | "custom"
-  >("15d");
+    "all" | "7d" | "15d" | "30d" | "custom"
+  >("all");
   const [startDate, setStartDate] = React.useState("");
   const [endDate, setEndDate] = React.useState("");
-  const [uf, setUf] = React.useState("SP");
-  const [city, setCity] = React.useState("São Paulo");
+  const [uf, setUf] = React.useState("");
+  const [city, setCity] = React.useState("");
   const [porte, setPorte] = React.useState<"ALL" | "MEI" | "ME" | "EPP" | "DEMAIS">(
     "ALL"
   );
@@ -47,6 +49,11 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
   const [loading, setLoading] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const [invalidEntries, setInvalidEntries] = React.useState<string[]>([]);
+  const [lookupErrors, setLookupErrors] = React.useState<
+    Array<{ cnpj: string; message: string }>
+  >([]);
+  const [truncatedCount, setTruncatedCount] = React.useState(0);
   const [results, setResults] = React.useState<CnpjFilterCandidate[]>([]);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
 
@@ -54,12 +61,16 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
     e.preventDefault();
     setLoading(true);
     setNotice(null);
+    setInvalidEntries([]);
+    setLookupErrors([]);
+    setTruncatedCount(0);
 
     try {
       const response = await fetch("/api/capture/cnpj/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          cnpjsText,
           cnae,
           openingPeriod,
           startDate: openingPeriod === "custom" ? startDate : undefined,
@@ -78,6 +89,9 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
       const list = (data.results ?? []) as CnpjFilterCandidate[];
       setResults(list);
       setNotice(data.notice || null);
+      setInvalidEntries(data.invalidEntries ?? []);
+      setLookupErrors(data.errors ?? []);
+      setTruncatedCount(data.truncatedCount ?? 0);
       setSelected(new Set(list.map((item) => item.cnpj)));
     } catch (err) {
       setNotice(
@@ -139,22 +153,35 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <Filter className="h-4 w-4 text-primary" />
-            Extrator B2B por Filtros de CNPJ (CNAE &amp; Data de Abertura)
+            Consulta pública de CNPJs com filtros
           </CardTitle>
           <CardDescription>
-            Segmente empresas recém-abertas ou por atividade econômica, porte e
-            região para alimentar sua prospecção ativa.
+            Informe até 20 CNPJs para consultar dados reais na BrasilAPI ou
+            MinhaReceita. As APIs públicas consultam CNPJs conhecidos; elas não
+            fazem busca global de empresas por CNAE.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSearch} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="space-y-1.5 sm:col-span-2 lg:col-span-3">
+              <Label htmlFor="filter-cnpjs">Lista de CNPJs</Label>
+              <Textarea
+                id="filter-cnpjs"
+                rows={4}
+                value={cnpjsText}
+                onChange={(e) => setCnpjsText(e.target.value)}
+                placeholder={"00.000.000/0001-91\n33.000.167/0001-01"}
+                className="font-mono text-xs"
+                required
+              />
+            </div>
             <div className="space-y-1.5 sm:col-span-2 lg:col-span-1">
               <Label htmlFor="filter-cnae">CNAE (Código ou Descrição)</Label>
               <Input
                 id="filter-cnae"
                 value={cnae}
                 onChange={(e) => setCnae(e.target.value)}
-                placeholder="Ex: 6201-5/01 ou Clínicas Médicas"
+                placeholder="Ex: 1096-1/00 ou supermercados"
               />
             </div>
 
@@ -165,10 +192,16 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
                 value={openingPeriod}
                 onChange={(e) =>
                   setOpeningPeriod(
-                    e.target.value as "7d" | "15d" | "30d" | "custom"
+                    e.target.value as
+                      | "all"
+                      | "7d"
+                      | "15d"
+                      | "30d"
+                      | "custom"
                   )
                 }
               >
+                <option value="all">Qualquer data</option>
                 <option value="7d">Últimos 7 dias</option>
                 <option value="15d">Últimos 15 dias</option>
                 <option value="30d">Últimos 30 dias</option>
@@ -225,6 +258,7 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
                 value={uf}
                 onChange={(e) => setUf(e.target.value)}
               >
+                <option value="">Todos os estados</option>
                 {BRAZIL_UFS.map((state) => (
                   <option key={state} value={state}>
                     {state}
@@ -239,7 +273,7 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
                 id="filter-city"
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
-                placeholder="Ex: São Paulo, Campinas..."
+                placeholder="Opcional: São Paulo, Campinas..."
               />
             </div>
 
@@ -248,7 +282,7 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
                 {loading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    Buscando CNPJs...
+                    Consultando CNPJs...
                   </>
                 ) : (
                   <>
@@ -263,6 +297,27 @@ export function CnpjFilterTab({ onImportComplete }: CnpjFilterTabProps) {
           {notice ? (
             <p className="mt-3 rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
               {notice}
+            </p>
+          ) : null}
+          {invalidEntries.length > 0 ? (
+            <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+              CNPJs ignorados por formato ou dígitos inválidos:{" "}
+              {invalidEntries.join(", ")}
+            </p>
+          ) : null}
+          {lookupErrors.length > 0 ? (
+            <ul className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+              {lookupErrors.map((error) => (
+                <li key={error.cnpj}>
+                  {formatCnpj(error.cnpj)}: {error.message}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {truncatedCount > 0 ? (
+            <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+              Foram consultados até 20 CNPJs; {truncatedCount} CNPJ(s) válido(s)
+              excedente(s) não foram processados.
             </p>
           ) : null}
         </CardContent>

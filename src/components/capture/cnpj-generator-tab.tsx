@@ -12,7 +12,11 @@ import {
   Search,
   Users,
 } from "lucide-react";
-import { applyCnpjMask, sanitizeAndValidateMobile } from "@/lib/leadSanitizer";
+import {
+  applyCnpjMask,
+  normalizeBrazilianContactPhone,
+  sanitizeAndValidateMobile,
+} from "@/lib/leadSanitizer";
 import { formatCnpj, formatCurrencyBRL } from "@/lib/utils";
 import type { EnrichedCnpjResult } from "@/services/brasilApi.service";
 import type { ImportLeadsSummary } from "@/services/leadCapture.service";
@@ -175,7 +179,11 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
       setSelectedBatchCnpjs(
         new Set(
           results
-            .filter((r) => r.mobileValidation.valid)
+            .filter((r) =>
+              normalizeBrazilianContactPhone(
+                r.mobileValidation.normalized ?? r.rawPhones[0]
+              ).valid
+            )
             .map((r) => r.cnpj)
         )
       );
@@ -242,6 +250,7 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
   }
 
   const livePhoneCheck = sanitizeAndValidateMobile(editablePhone);
+  const liveContactPhone = normalizeBrazilianContactPhone(editablePhone);
 
   return (
     <div className="space-y-4">
@@ -348,14 +357,15 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
                       {singleResult.razaoSocial} •{" "}
                       <span className="font-mono">
                         {formatCnpj(singleResult.cnpj)}
-                      </span>
+                      </span>{" "}
+                      • Consulta ao vivo: {singleResult.provider}
                     </CardDescription>
                   </div>
 
                   <Button
                     type="button"
                     onClick={handleSaveSingleLead}
-                    disabled={savingSingle || !livePhoneCheck.valid}
+                    disabled={savingSingle || !liveContactPhone.valid}
                   >
                     {savingSingle ? (
                       <>
@@ -446,9 +456,13 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
                       </span>
                       {livePhoneCheck.valid ? (
                         <Badge variant="success">Celular WhatsApp Válido</Badge>
+                      ) : liveContactPhone.valid ? (
+                        <Badge variant="warning">
+                          Telefone empresarial (WhatsApp não validado)
+                        </Badge>
                       ) : (
                         <Badge variant="destructive">
-                          {livePhoneCheck.reason || "Celular necessário"}
+                          {liveContactPhone.reason || "Telefone necessário"}
                         </Badge>
                       )}
                     </div>
@@ -466,7 +480,7 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
 
                     <div className="space-y-1.5">
                       <Label htmlFor="lead-whatsapp-phone">
-                        WhatsApp (será padronizado para 55 + DDD + número)
+                        Telefone/WhatsApp cadastrado
                       </Label>
                       <Input
                         id="lead-whatsapp-phone"
@@ -482,7 +496,7 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
                             {singleResult.rawPhones.join(" | ")}
                           </span>
                           {!singleResult.mobileValidation.valid
-                            ? " — caso seja fixo, informe o celular do sócio acima para salvar."
+                            ? " — sem celular direto, o telefone cadastrado da empresa será mantido; confirme se recebe WhatsApp antes de enviar campanhas."
                             : ""}
                         </p>
                       ) : null}
@@ -527,7 +541,8 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
               </CardTitle>
               <CardDescription>
                 Cole até 20 CNPJs por lote (um por linha ou separados por
-                vírgula). O sistema consulta a BrasilAPI, higieniza telefones e
+                vírgula). O sistema consulta BrasilAPI e, se necessário,
+                MinhaReceita; higieniza telefones e
                 impede duplicidades automaticamente.
               </CardDescription>
             </CardHeader>
@@ -553,7 +568,7 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
                       onChange={(e) => setAutoSaveBatch(e.target.checked)}
                     />
                     <span>
-                      Salvar automaticamente leads com celular WhatsApp válido na
+                      Salvar automaticamente leads com telefone empresarial cadastrado na
                       etapa &quot;Base Capturada&quot;
                     </span>
                   </label>
@@ -590,8 +605,9 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
                     Empresas Enriquecidas ({batchResults.length})
                   </CardTitle>
                   <CardDescription>
-                    Apenas registros com celular válido são aptos ao disparo no
-                    WhatsApp.
+                    O QSA prioriza sócios-administradores e decisores. Sem
+                    celular direto, o telefone cadastrado da empresa é mantido
+                    como contato, sem validação automática de WhatsApp.
                   </CardDescription>
                 </div>
 
@@ -620,7 +636,7 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
                       <tr className="border-b text-muted-foreground">
                         {!autoSaveBatch ? <th className="pb-2 pr-3">#</th> : null}
                         <th className="pb-2 pr-4">CNPJ / Razão Social</th>
-                        <th className="pb-2 pr-4">Decisor (QSA)</th>
+                        <th className="pb-2 pr-4">Decisor / Contato (QSA)</th>
                         <th className="pb-2 pr-4">CNAE</th>
                         <th className="pb-2 pr-4">Telefone Receita</th>
                         <th className="pb-2">Validação WhatsApp</th>
@@ -633,7 +649,12 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
                             <td className="py-2.5 pr-3">
                               <Checkbox
                                 checked={selectedBatchCnpjs.has(item.cnpj)}
-                                disabled={!item.mobileValidation.valid}
+                                disabled={
+                                  !normalizeBrazilianContactPhone(
+                                    item.mobileValidation.normalized ??
+                                      item.rawPhones[0]
+                                  ).valid
+                                }
                                 onChange={(e) => {
                                   const next = new Set(selectedBatchCnpjs);
                                   if (e.target.checked) next.add(item.cnpj);
@@ -665,9 +686,17 @@ export function CnpjGeneratorTab({ onImportComplete }: CnpjGeneratorTabProps) {
                               <Badge variant="success" className="font-mono">
                                 {item.mobileValidation.normalized}
                               </Badge>
+                            ) : normalizeBrazilianContactPhone(
+                                item.rawPhones[0]
+                              ).valid ? (
+                              <Badge variant="warning">
+                                Telefone empresarial (não validado como WhatsApp)
+                              </Badge>
                             ) : (
                               <Badge variant="destructive">
-                                {item.mobileValidation.reason}
+                                {item.rawPhones.length
+                                  ? item.mobileValidation.reason
+                                  : "Telefone não informado"}
                               </Badge>
                             )}
                           </td>

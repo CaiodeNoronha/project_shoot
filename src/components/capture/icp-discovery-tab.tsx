@@ -38,6 +38,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 
 interface IcpDiscoveryTabProps {
   initialProfile: BusinessProfileDto | null;
@@ -47,6 +48,9 @@ interface IcpDiscoveryTabProps {
 function getPhoneStatusBadge(status: DiscoveredPhoneStatus, label: string) {
   if (status === "WHATSAPP_VALIDATED") {
     return <Badge variant="success">{label}</Badge>;
+  }
+  if (status === "MOBILE_FORMAT_VALIDATED") {
+    return <Badge variant="info">{label}</Badge>;
   }
   if (status === "ENRICHED_VIA_MAPS") {
     return <Badge variant="info">{label}</Badge>;
@@ -79,6 +83,7 @@ export function IcpDiscoveryTab({
   >("ALL");
   const [antiCompetitor, setAntiCompetitor] = React.useState(true);
   const [antiDuplicate, setAntiDuplicate] = React.useState(true);
+  const [cnpjsText, setCnpjsText] = React.useState("");
 
   const [loading, setLoading] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
@@ -107,6 +112,7 @@ export function IcpDiscoveryTab({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          cnpjsText,
           porte,
           moment,
           antiCompetitor,
@@ -124,11 +130,11 @@ export function IcpDiscoveryTab({
       setProfile(payload.profile);
       setDiscovery(payload);
 
-      // Seleciona automaticamente apenas empresas com WhatsApp alcançável
+      // Fixo pode ser salvo como contato empresarial, mas não será usado em campanhas WhatsApp.
       setSelectedCnpjs(
         new Set(
           payload.companies
-            .filter((c) => Boolean(c.normalizedWhatsapp))
+            .filter((c) => Boolean(c.normalizedWhatsapp || c.rawPhone))
             .map((c) => c.cnpj)
         )
       );
@@ -278,6 +284,11 @@ export function IcpDiscoveryTab({
                 </code>
                 ).
               </CardDescription>
+              <p className="mt-2 max-w-3xl text-xs text-muted-foreground">
+                Cole até 20 CNPJs para consultar dados atuais na BrasilAPI ou
+                MinhaReceita. As fontes públicas consultam CNPJs conhecidos;
+                não fazem busca global por CNAE.
+              </p>
             </div>
 
             <Link
@@ -291,6 +302,19 @@ export function IcpDiscoveryTab({
 
         <CardContent>
           <form onSubmit={handleDiscover} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="icp-cnpjs">CNPJs para consultar</Label>
+              <Textarea
+                id="icp-cnpjs"
+                rows={4}
+                maxLength={1000}
+                value={cnpjsText}
+                onChange={(e) => setCnpjsText(e.target.value)}
+                placeholder={"00.000.000/0001-91\n33.000.167/0001-01"}
+                className="font-mono text-xs"
+                required
+              />
+            </div>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1.5">
                 <Label htmlFor="icp-porte">Porte da Empresa</Label>
@@ -339,7 +363,7 @@ export function IcpDiscoveryTab({
                     onChange={(e) => setAntiCompetitor(e.target.checked)}
                   />
                   <span>
-                    Trava Anti-Concorrente (ignorar CNAE {profile.cnaeCodigo})
+                    Ignorar também o CNAE próprio (2823-2/00 é sempre bloqueado)
                   </span>
                 </label>
                 <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
@@ -367,7 +391,7 @@ export function IcpDiscoveryTab({
                 ))}
               </div>
 
-              <Button type="submit" disabled={loading}>
+              <Button type="submit" disabled={loading || !cnpjsText.trim()}>
                 {loading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -487,10 +511,31 @@ export function IcpDiscoveryTab({
           </CardHeader>
 
           <CardContent className="space-y-3 pt-4">
+            {discovery.lookupErrors?.length ? (
+              <ul className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+                {discovery.lookupErrors.map((lookupError) => (
+                  <li key={lookupError.cnpj}>
+                    {formatCnpj(lookupError.cnpj)}: {lookupError.message}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {discovery.invalidEntries?.length ? (
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+                CNPJs ignorados por formato ou dígitos inválidos:{" "}
+                {discovery.invalidEntries.join(", ")}
+              </p>
+            ) : null}
+            {discovery.truncatedCount ? (
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+                Foram consultados até 20 CNPJs; {discovery.truncatedCount}{" "}
+                CNPJ(s) válido(s) excedente(s) não foram processados.
+              </p>
+            ) : null}
             {discovery.companies.length === 0 ? (
               <p className="py-6 text-center text-xs text-muted-foreground">
                 Nenhuma empresa compatível encontrada com os filtros atuais.
-                Tente expandir o Porte ou o Momento de Abertura.
+                Confira os CNPJs, CNAEs alvo e filtros de Porte/Momento.
               </p>
             ) : (
               discovery.companies.map((company) => {
@@ -574,8 +619,9 @@ export function IcpDiscoveryTab({
                               </p>
                             ) : (
                               <p className="mt-1 text-amber-600 dark:text-amber-400">
-                                Telefone público é fixo/contador; recomenda-se
-                                enriquecer celular antes de disparar WhatsApp.
+                                {company.rawPhone
+                                  ? "Contato usa telefone empresarial cadastrado, não validado como WhatsApp; o lead pode ser salvo, mas não será incluído no disparo automático."
+                                  : "A consulta pública não retornou telefone; o lead não poderá ser salvo até haver um número de contato."}
                               </p>
                             )}
                           </div>

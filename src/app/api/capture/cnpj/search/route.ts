@@ -3,11 +3,15 @@ import { z } from "zod";
 import { searchCnpjByFilters } from "@/services/leadCapture.service";
 
 const cnpjSearchSchema = z.object({
+  cnpjsText: z.string().min(1).max(1000),
   cnae: z.string().optional(),
-  openingPeriod: z.enum(["7d", "15d", "30d", "custom"]).optional().default("30d"),
+  openingPeriod: z
+    .enum(["all", "7d", "15d", "30d", "custom"])
+    .optional()
+    .default("all"),
   startDate: z.string().optional(),
   endDate: z.string().optional(),
-  uf: z.string().max(2).optional().default("SP"),
+  uf: z.string().max(2).optional().default(""),
   city: z.string().optional(),
   porte: z.enum(["ALL", "MEI", "ME", "EPP", "DEMAIS"]).optional().default("ALL"),
 });

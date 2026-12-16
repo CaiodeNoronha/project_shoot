@@ -63,6 +63,7 @@ export interface EnrichedCnpjResult {
   email: string | null;
   primaryContactName: string;
   mobileValidation: PhoneSanitizationResult;
+  provider: "BrasilAPI" | "MinhaReceita";
 }
 
 function buildFullAddress(data: BrasilApiCnpjResponse): string {
@@ -107,32 +108,54 @@ export async function lookupCnpjFromBrasilApi(
 
   const { BRASIL_API_BASE_URL } = getServerEnv();
   const baseUrl = BRASIL_API_BASE_URL.replace(/\/$/, "");
-  const url = `${baseUrl}/cnpj/v1/${cnpj}`;
-
-  const response = await fetch(url, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      "User-Agent": "EvoluaProspect/1.0",
+  const providers = [
+    {
+      name: "BrasilAPI" as const,
+      url: `${baseUrl}/cnpj/v1/${cnpj}`,
     },
-    cache: "no-store",
-  });
+    {
+      name: "MinhaReceita" as const,
+      url: `https://minhareceita.org/${cnpj}`,
+    },
+  ];
 
-  if (!response.ok) {
-    if (response.status === 404) {
-      throw new Error(`CNPJ ${cnpj} não encontrado na Receita Federal/BrasilAPI.`);
-    }
-    if (response.status === 429) {
-      throw new Error(
-        "Limite de requisições da BrasilAPI atingido temporariamente. Tente novamente em instantes."
+  let payload: BrasilApiCnpjResponse | null = null;
+  let provider: EnrichedCnpjResult["provider"] | null = null;
+  const providerErrors: string[] = [];
+
+  for (const candidate of providers) {
+    try {
+      const response = await fetch(candidate.url, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "EvoluaProspect/1.0",
+        },
+        cache: "no-store",
+      });
+
+      if (!response.ok) {
+        providerErrors.push(`${candidate.name}: HTTP ${response.status}`);
+        continue;
+      }
+
+      payload = (await response.json()) as BrasilApiCnpjResponse;
+      provider = candidate.name;
+      break;
+    } catch (error) {
+      providerErrors.push(
+        `${candidate.name}: ${
+          error instanceof Error ? error.message : "falha de conexão"
+        }`
       );
     }
-    throw new Error(
-      `Falha ao consultar BrasilAPI (HTTP ${response.status}) para CNPJ ${cnpj}.`
-    );
   }
 
-  const payload = (await response.json()) as BrasilApiCnpjResponse;
+  if (!payload || !provider) {
+    throw new Error(
+      `Não foi possível consultar o CNPJ ${cnpj} na BrasilAPI ou MinhaReceita. ${providerErrors.join("; ")}`
+    );
+  }
 
   const rawPhones = [payload.ddd_telefone_1, payload.ddd_telefone_2]
     .map((p) => p?.trim() ?? "")
@@ -159,7 +182,13 @@ export async function lookupCnpjFromBrasilApi(
     ? `${cnaeCode} - ${payload.cnae_fiscal_descricao ?? ""}`.trim()
     : payload.cnae_fiscal_descricao ?? "Não informado";
 
+  const decisionMaker = qsa.find((partner) =>
+    /administrador|diretor|presidente|titular|gerente|propriet[aá]rio|representante/i.test(
+      partner.qualificacao
+    )
+  );
   const primaryContactName =
+    decisionMaker?.nome ||
     qsa[0]?.nome ||
     payload.nome_fantasia?.trim() ||
     payload.razao_social?.trim() ||
@@ -175,7 +204,10 @@ export async function lookupCnpjFromBrasilApi(
     dataAbertura: payload.data_inicio_atividade || null,
     porte: payload.porte?.trim() || null,
     capitalSocial:
-      typeof payload.capital_social === "number" ? payload.capital_social : null,
+      payload.capital_social != null &&
+      Number.isFinite(Number(payload.capital_social))
+        ? Number(payload.capital_social)
+        : null,
     situacaoCadastral: payload.descricao_situacao_cadastral?.trim() || null,
     cidade: payload.municipio?.trim() || null,
     uf: payload.uf?.trim() || null,
@@ -185,5 +217,6 @@ export async function lookupCnpjFromBrasilApi(
     email: payload.email?.trim() || null,
     primaryContactName,
     mobileValidation,
+    provider,
   };
 }

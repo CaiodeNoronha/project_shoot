@@ -165,6 +165,33 @@ export function pickFirstValidMobile(
   return lastError;
 }
 
+export function normalizeBrazilianContactPhone(
+  rawPhone: string | null | undefined
+): PhoneSanitizationResult {
+  const mobile = sanitizeAndValidateMobile(rawPhone);
+  if (mobile.valid || !rawPhone) return mobile;
+
+  let digits = rawPhone.replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.startsWith("55") && digits.length >= 12) digits = digits.slice(2);
+  if (digits.startsWith("0") && digits.length === 11) digits = digits.slice(1);
+
+  if (digits.length !== 10) return mobile;
+
+  const ddd = digits.slice(0, 2);
+  const localNumber = digits.slice(2);
+  if (!VALID_BR_DDDS.has(ddd) || !/^[2-5]\d{7}$/.test(localNumber)) {
+    return mobile;
+  }
+
+  return {
+    valid: true,
+    isMobile: false,
+    normalized: `55${ddd}${localNumber}`,
+    formatted: `+55 (${ddd}) ${localNumber.slice(0, 4)}-${localNumber.slice(4)}`,
+  };
+}
+
 /**
  * Formata entrada de texto como máscara de CNPJ: 00.000.000/0000-00
  */
