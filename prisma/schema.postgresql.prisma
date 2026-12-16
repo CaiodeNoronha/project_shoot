@@ -1,0 +1,321 @@
+// =============================================================================
+// Evolua Prospect — Prisma Schema (PostgreSQL Production-Ready)
+// Substitua prisma/schema.prisma por este arquivo ao migrar para PostgreSQL.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  MANAGER
+  SELLER
+}
+
+enum WhatsappInstanceStatus {
+  DISCONNECTED
+  PENDING
+  CONNECTED
+  ERROR
+}
+
+enum LeadSource {
+  GOOGLE_MAPS
+  INSTAGRAM
+  WHATSAPP_GROUP
+  CNPJ_FILTER
+  MANUAL_CNPJ
+}
+
+enum LeadTemperature {
+  COLD
+  WARM
+  HOT
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  RUNNING
+  PAUSED
+  COMPLETED
+}
+
+enum CampaignLeadStatus {
+  PENDING
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  REPLIED
+  FAILED
+  OPTED_OUT
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum MessageSenderType {
+  CAMPAIGN
+  AI
+  HUMAN
+}
+
+enum MessageStatus {
+  PENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+model Team {
+  id                String   @id @default(cuid())
+  name              String
+  description       String?
+  roundRobinEnabled Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  users User[]
+}
+
+model User {
+  id                      String    @id @default(cuid())
+  name                    String
+  email                   String    @unique
+  passwordHash            String?
+  role                    UserRole  @default(SELLER)
+  avatarUrl               String?
+  phone                   String?
+  isActive                Boolean   @default(true)
+  isAvailableInRoundRobin Boolean   @default(true)
+  lastAssignedAt          DateTime?
+  teamId                  String?
+  team                    Team?     @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  assignedLeads    Lead[]     @relation("AssignedSeller")
+  createdCampaigns Campaign[] @relation("CampaignCreator")
+  sentMessages     Message[]  @relation("HumanSender")
+
+  @@index([teamId])
+  @@index([role, isAvailableInRoundRobin])
+}
+
+model WhatsappInstance {
+  id                 String                 @id @default(cuid())
+  name               String
+  phoneNumber        String?
+  phoneNumberId      String                 @unique
+  wabaId             String
+  accessToken        String                 @db.Text
+  webhookVerifyToken String
+  status             WhatsappInstanceStatus @default(DISCONNECTED)
+  qualityRating      String?
+  lastWebhookAt      DateTime?
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+
+  campaigns    Campaign[]
+  messages     Message[]
+  hsmTemplates HsmTemplate[]
+}
+
+model HsmTemplate {
+  id                 String   @id @default(cuid())
+  name               String   @unique
+  category           String   @default("MARKETING")
+  language           String   @default("pt_BR")
+  bodyText           String   @db.Text
+  variables          Json?
+  status             String   @default("APPROVED")
+  whatsappInstanceId String?
+  whatsappInstance   WhatsappInstance? @relation(fields: [whatsappInstanceId], references: [id], onDelete: SetNull)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([whatsappInstanceId])
+}
+
+model PipelineStage {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  order     Int
+  color     String   @default("#6366f1")
+  isDefault Boolean  @default(false)
+  isWon     Boolean  @default(false)
+  isLost    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  leads Lead[]
+
+  @@index([order])
+}
+
+model Lead {
+  id           String          @id @default(cuid())
+  name         String
+  phone        String          @unique
+  email        String?
+  companyName  String?
+  source       LeadSource      @default(MANUAL_CNPJ)
+  temperature  LeadTemperature @default(COLD)
+  aiActive     Boolean         @default(true)
+  aiSummary    String?         @db.Text
+  notes        String?         @db.Text
+  assignedToId String?
+  assignedTo   User?           @relation("AssignedSeller", fields: [assignedToId], references: [id], onDelete: SetNull)
+  stageId      String
+  stage        PipelineStage   @relation(fields: [stageId], references: [id], onDelete: Restrict)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  cnpjData      CnpjData?
+  messages      Message[]
+  campaignLeads CampaignLead[]
+
+  @@index([stageId])
+  @@index([assignedToId])
+  @@index([source])
+  @@index([temperature])
+}
+
+model CnpjData {
+  id                String    @id @default(cuid())
+  leadId            String    @unique
+  lead              Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  cnpj              String    @unique
+  razaoSocial       String
+  nomeFantasia      String?
+  cnaePrincipal     String
+  cnaesSecundarios  Json?
+  dataAbertura      DateTime?
+  porte             String?
+  capitalSocial     Decimal?  @db.Decimal(15, 2)
+  situacaoCadastral String?
+  enderecoCompleto  String?
+  qsa               Json?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+}
+
+model Campaign {
+  id                 String         @id @default(cuid())
+  name               String
+  description        String?        @db.Text
+  status             CampaignStatus @default(DRAFT)
+  hsmTemplateName    String
+  hsmLanguage        String         @default("pt_BR")
+  hsmVariables       Json?
+  smartAiOpening     Boolean        @default(false)
+  minDelaySeconds    Int            @default(45)
+  maxDelaySeconds    Int            @default(120)
+  dailyLimit         Int            @default(150)
+  businessHoursStart String         @default("08:00")
+  businessHoursEnd   String         @default("18:00")
+  businessDaysOnly   Boolean        @default(true)
+  whatsappInstanceId String?
+  whatsappInstance   WhatsappInstance? @relation(fields: [whatsappInstanceId], references: [id], onDelete: SetNull)
+  createdById        String?
+  createdBy          User?          @relation("CampaignCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  campaignLeads CampaignLead[]
+  messages      Message[]
+
+  @@index([status])
+  @@index([whatsappInstanceId])
+}
+
+model CampaignLead {
+  id            String             @id @default(cuid())
+  campaignId    String
+  campaign      Campaign           @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  leadId        String
+  lead          Lead               @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  status        CampaignLeadStatus @default(PENDING)
+  scheduledAt   DateTime?
+  sentAt        DateTime?
+  deliveredAt   DateTime?
+  readAt        DateTime?
+  errorMessage  String?            @db.Text
+  metaMessageId String?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@unique([campaignId, leadId])
+  @@index([campaignId, status])
+  @@index([leadId])
+}
+
+model Message {
+  id                 String            @id @default(cuid())
+  leadId             String
+  lead               Lead              @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  userId             String?
+  user               User?             @relation("HumanSender", fields: [userId], references: [id], onDelete: SetNull)
+  campaignId         String?
+  campaign           Campaign?         @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  whatsappInstanceId String?
+  whatsappInstance   WhatsappInstance? @relation(fields: [whatsappInstanceId], references: [id], onDelete: SetNull)
+  direction          MessageDirection
+  senderType         MessageSenderType
+  content            String            @db.Text
+  mediaUrl           String?
+  mediaType          String?
+  status             MessageStatus     @default(SENT)
+  metaMessageId      String?           @unique
+  timestamp          DateTime          @default(now())
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  @@index([leadId, timestamp])
+  @@index([campaignId])
+}
+
+model AiAgentConfig {
+  id                     String   @id @default(cuid())
+  assistantName          String   @default("Clara SDR")
+  isActive               Boolean  @default(true)
+  systemPrompt           String   @db.Text
+  toneOfVoice            String   @default("Consultivo, direto, empático e profissional B2B")
+  companyContext         String   @db.Text
+  qualificationQuestions Json
+  handoffCriteria        String   @db.Text
+  modelName              String   @default("gpt-4o-mini")
+  temperature            Float    @default(0.4)
+  maxContextMessages     Int      @default(15)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+}
+
+model BusinessProfile {
+  id              String   @id @default(cuid())
+  cnpj            String   @unique
+  razaoSocial     String
+  nomeFantasia    String?
+  cnaePrincipal   String
+  cnaeCodigo      String
+  cidade          String?
+  uf              String?
+  porte           String?
+  icpTargetCnaes  Json
+  icpKeywords     Json
+  approachTrigger String   @db.Text
+  analysisSummary String?  @db.Text
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
